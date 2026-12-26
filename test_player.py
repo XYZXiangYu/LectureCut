@@ -32,6 +32,19 @@ def example():
 
 
 class PreviewTests(unittest.TestCase):
+    def test_partial_semantic_overlap_and_media_clock(self):
+        data = example()
+        data["settings"] = dict(silence_speed=2.5)
+        data["cuts"][1]["start_frame"] = 15
+        clock = PreviewMap(data)
+        self.assertAlmostEqual(clock.duration, 8.2)
+        self.assertEqual(clock.skips[0].ids, ("sem_s0002",))
+        self.assertAlmostEqual(clock.source_time(1.1), 1.25)
+        self.assertAlmostEqual(clock.source_time(1.2), 3.)
+        for t in (0., .9, 1., 1.1, 1.2, 3.2, 8.2):
+            self.assertAlmostEqual(clock.from_media(clock.media_time(t)), t)
+            self.assertAlmostEqual(clock.edited_time(clock.source_time(t)), t)
+
     def test_seek_join_and_recover_merged_skip(self):
         data = example()
         data["cuts"].append(dict(id="overlap", start_frame=25, end_frame=35, enabled=True))
@@ -223,6 +236,17 @@ class DesktopTests(unittest.TestCase):
             try:
                 ui.show()
                 ui.activateWindow()
+                wait_for(lambda: ui.mpv.duration == 8)
+                ui.silence_speed.setValue(2)
+                ui.silence_mode.setCurrentIndex(1)
+                wait_for(lambda: ui.mpv.duration == 9)
+                self.assertEqual(ui.clock.duration, 8.5)
+                ui.seek(1.2)
+                wait_for(lambda: ui.mpv.speed == 2)
+                self.assertAlmostEqual(ui.source_position(), 1.4, delta=.11)
+                ui.seek(0)
+                wait_for(lambda: ui.mpv.speed == 1)
+                ui.undo.click()
                 wait_for(lambda: ui.mpv.duration == 8)
                 self.assertEqual([r["text"] for r in ui.rows.rows], ["Start.", "", "Um.", "Continue."])
                 self.assertIn("Silence removed", ui.rows.rows[1]["label"])

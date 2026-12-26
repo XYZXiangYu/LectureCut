@@ -135,6 +135,15 @@ class RenderTest(unittest.TestCase):
             original = (folder / "edited.srt").read_text()
             self.assertIn("00:00:01,498", original)
             self.assertTrue((folder / "edited.vtt").read_text().startswith("WEBVTT"))
+            with patch("edit.speech_intervals", return_value=[[0, 1], [3, 4]]):
+                self.assertEqual(edit.main(["analyze", str(video), "--from-json", str(raw),
+                                           "--out-dir", tmp, "--replace-timeline", "--silence-speed", "4",
+                                           "--render"]), 0)
+            streams = probe(folder / "edited.mp4")["streams"]
+            self.assertEqual(int(streams[0]["nb_frames"]), 84)
+            self.assertAlmostEqual(float(streams[1]["duration"]), 84 * 1001 / 30000, delta=.025)
+            self.assertIn("00:00:01,899", (folder / "edited.srt").read_text())
+            self.assertIn("00:00:01.899", (folder / "edited.vtt").read_text())
             self.assertEqual(edit.main(["restore", str(path), "cut_0001"]), 0)
             self.assertEqual(edit.main(["render", str(path)]), 0)
             self.assertEqual(int(probe(folder / "edited.mp4")["streams"][0]["nb_frames"]), 120)

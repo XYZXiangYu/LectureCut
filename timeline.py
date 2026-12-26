@@ -18,7 +18,7 @@ def load_timeline(path: Path) -> dict:
         raise ValueError("Unsupported timeline version.")
     if not 1 <= Fraction(data["source"]["fps"]) <= 240:
         raise ValueError("Invalid timeline frame rate.")
-    keep_segments(data["source"]["frames"], data["cuts"])
+    timeline_segments(data)
     return data
 
 
@@ -27,10 +27,15 @@ class Keep:
     start: int
     end: int
     output: int
+    compressed: int | None = None
 
     @property
     def length(self) -> int:
-        return self.end - self.start
+        return self.compressed or self.end - self.start
+
+    @property
+    def rate(self) -> float:
+        return (self.end - self.start) / self.length
 
 
 def correct_words(words: list[WordTiming], speech: list, duration: float,
@@ -109,12 +114,19 @@ def silence_cuts(words: list[WordTiming], speech: list, frames: int, fps: Fracti
     return cuts
 
 
-def keep_segments(frames: int, cuts: list[dict]) -> list[Keep]:
-    """Validate all cuts, merge the enabled union and compute its complement."""
+def timeline_segments(data, cuts=None):
+    return keep_segments(data["source"]["frames"], data["cuts"] if cuts is None else cuts,
+                         data.get("settings", {}).get("silence_speed", 0))
+
+
+def keep_segments(frames: int, cuts: list[dict], silence_speed=0) -> list[Keep]:
+    """Sweep edit boundaries. Removing speech takes priority over accelerating a gap."""
+    if type(silence_speed) not in (int, float) or not (silence_speed == 0 or 1 <= silence_speed <= 32):
+        raise ValueError("Use 0 to remove silence or a speed from 1× to 32×.")
     if type(frames) is not int or frames <= 0:
         raise ValueError("Invalid frame count.")
     seen = set()
-    enabled = []
+    events = {0: [0, 0], frames: [0, 0]}
     for cut in cuts:
         a, b = cut["start_frame"], cut["end_frame"]
         if (type(a) is not int or type(b) is not int or not 0 <= a < b <= frames
@@ -123,14 +135,28 @@ def keep_segments(frames: int, cuts: list[dict]) -> list[Keep]:
             raise ValueError(f"Invalid or duplicate cut: {cut!r}")
         seen.add(cut["id"])
         if cut["enabled"]:
-            enabled.append((a, b))
+            kind = int(bool(silence_speed) and cut.get("reason") == "silence")
+            events.setdefault(a, [0, 0])[kind] += 1
+            events.setdefault(b, [0, 0])[kind] -= 1
+    spans = []
+    removed = accelerated = cursor = 0
+    for boundary, (dr, da) in sorted(events.items()):
+        if cursor < boundary and not removed:
+            speed = silence_speed if accelerated else 1
+            if spans and spans[-1][1:] == (cursor, speed):
+                spans[-1] = (spans[-1][0], boundary, speed)
+            else:
+                spans.append((cursor, boundary, speed))
+        removed += dr
+        accelerated += da
+        cursor = boundary
     result = []
-    cursor = output = 0
-    for a, b in sorted(enabled) + [(frames, frames)]:
-        if cursor < a:
-            result.append(Keep(cursor, a, output))
-            output += a - cursor
-        cursor = max(cursor, b)
+    output = 0
+    for a, b, speed in spans:
+        length = max(1, round((b - a) / speed)) if speed > 1 else None
+        segment = Keep(a, b, output, length if length != b - a else None)
+        result.append(segment)
+        output += segment.length
     if not result:
         raise ValueError("These cuts remove the entire recording.")
     return result
@@ -145,7 +171,7 @@ def remap_words(words: list[WordTiming], keeps: list[Keep], fps: Fraction) -> li
         if i < 0:
             return 0.
         k = keeps[i]
-        return round(float(k.output / fps) + min(t - starts[i], float(k.length / fps)), 6)
+        return round(float(k.output / fps) + min((t - starts[i]) / k.rate, float(k.length / fps)), 6)
 
     mapped = []
     for w in words:

@@ -9,7 +9,7 @@ from pathlib import Path
 
 from media import save_json, sha256
 from semantic import check_threshold, is_semantic, should_cut
-from timeline import keep_segments, load_timeline
+from timeline import load_timeline, timeline_segments
 
 
 @dataclass(frozen=True)
@@ -27,14 +27,27 @@ class PreviewMap:
         source = data["source"]
         self.fps = Fraction(source["fps"])
         self.original = float(source["frames"] / self.fps)
-        self.keeps = keep_segments(source["frames"], data["cuts"])
+        self.silence_speed = data.get("settings", {}).get("silence_speed", 0)
+        self.keeps = timeline_segments(data)
         self.duration = float(sum(k.length for k in self.keeps) / self.fps)
         self.starts = [float(k.start / self.fps) for k in self.keeps]
         self.outputs = [float(k.output / self.fps) for k in self.keeps]
+        # mpv reports the EDL clock before playback speed is applied.
+        self.media_starts = []
+        self.ranges = []
+        frames = 0
+        for k in self.keeps:
+            self.media_starts.append(float(frames / self.fps))
+            frames += k.end - k.start
+            if self.ranges and self.ranges[-1][1] == k.start:
+                self.ranges[-1] = (self.ranges[-1][0], k.end)
+            else:
+                self.ranges.append((k.start, k.end))
         self.skips = []
         # A jump may cross multiple overlapping silence and semantic cuts.
         active = sorted((c["start_frame"], c["end_frame"], c["id"])
-                        for c in data["cuts"] if c["enabled"])
+                        for c in data["cuts"] if c["enabled"]
+                        and not (self.silence_speed and c.get("reason") == "silence"))
         i = 0
         while i < len(active):
             start, end, key = active[i]
@@ -51,13 +64,25 @@ class PreviewMap:
     def source_time(self, edited: float) -> float:
         t = min(self.duration, max(0., edited))
         i = bisect_right(self.outputs, t + 1e-8) - 1
-        return self.starts[i] + max(0., t - self.outputs[i])
+        return self.starts[i] + max(0., t - self.outputs[i]) * self.keeps[i].rate
+
+    def media_time(self, edited):
+        i = max(0, bisect_right(self.outputs, edited + 1e-8) - 1)
+        return self.media_starts[i] + (edited - self.outputs[i]) * self.keeps[i].rate
+
+    def from_media(self, t):
+        i = max(0, bisect_right(self.media_starts, t + 1e-8) - 1)
+        return self.outputs[i] + (t - self.media_starts[i]) / self.keeps[i].rate
+
+    def playback_rate(self, edited):
+        i = max(0, bisect_right(self.outputs, edited + 1e-8) - 1)
+        return self.keeps[i].rate
 
     def edited_time(self, source: float) -> float:
         i = bisect_right(self.starts, source) - 1
         if i < 0:
             return 0.
-        return min(self.outputs[i] + source - self.starts[i],
+        return min(self.outputs[i] + (source - self.starts[i]) / self.keeps[i].rate,
                    self.outputs[i+1] if i+1 < len(self.keeps) else self.duration)
 
     def crossed(self, previous: float, current: float) -> Skip | None:
@@ -72,8 +97,8 @@ class PreviewMap:
         path = source.resolve().as_posix()
         name = f"%{len(path.encode('utf-8'))}%{path}"
         return "edl://" + ";".join(
-            f"{name},{float(k.start/self.fps):.9f},{float(k.length/self.fps):.9f}"
-            for k in self.keeps
+            f"{name},{float(a/self.fps):.9f},{float((b-a)/self.fps):.9f}"
+            for a, b in self.ranges
         )
 
 
@@ -96,7 +121,7 @@ class ReviewSession:
 
     def snapshot(self):
         options = None if self.settings is None else (self.settings["enabled"], self.settings["threshold"])
-        return options, tuple(c.get("manual_override") if is_semantic(c) else c["enabled"]
+        return options, self.clock.silence_speed, tuple(c.get("manual_override") if is_semantic(c) else c["enabled"]
                               for c in self.cuts.values())
 
     @property
@@ -104,7 +129,9 @@ class ReviewSession:
         return self.snapshot() != self.saved
 
     def _apply(self, state):
-        options, flags = state
+        options, speed, flags = state
+        if speed or "silence_speed" in self.data.get("settings", {}):
+            self.data.setdefault("settings", {})["silence_speed"] = speed
         if options is not None:
             self.settings.update(enabled=options[0], threshold=options[1])
         for cut, flag in zip(self.cuts.values(), flags):
@@ -115,9 +142,11 @@ class ReviewSession:
                 cut["enabled"] = flag
         self.clock = PreviewMap(self.data)
 
-    def change(self, ids=(), override=None, *, threshold=None, enabled=None):
+    def change(self, ids=(), override=None, *, threshold=None, enabled=None, silence_speed=None):
         old = self.snapshot()
-        options, flags = old
+        options, speed, flags = old
+        if silence_speed is not None:
+            speed = silence_speed
         if options is None and (threshold is not None or enabled is not None):
             raise ValueError("This timeline has no semantic scores.")
         if threshold is not None:
@@ -130,7 +159,7 @@ class ReviewSession:
             raise ValueError("Unknown cut.")
         if override is None and any(not is_semantic(self.cuts[k]) for k in ids):
             raise ValueError("Only semantic decisions can be reset to automatic.")
-        state = options, tuple(override if key in selected else flag
+        state = options, speed, tuple(override if key in selected else flag
                                for key, flag in zip(self.cuts, flags))
         if state == old:
             return False

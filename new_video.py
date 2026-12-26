@@ -63,6 +63,15 @@ def number(value, low, high, step=1, suffix="", digits=0):
     return field
 
 
+def silence_controls():
+    mode = combo("Remove", "Speed up")
+    speed = number(4, 1, 32, .5, "×", 2)
+    speed.setKeyboardTracking(False)
+    speed.setEnabled(False)
+    mode.currentIndexChanged.connect(lambda index: speed.setEnabled(index == 1))
+    return mode, speed
+
+
 def combo(*items):
     field = QComboBox()
     field.addItems(items)
@@ -154,6 +163,8 @@ class NewVideoDialog(QDialog):
         self.audio_form.addRow("Time correction", horizontal(self.offset, hint("Use 0 for audio extracted from this video.")))
 
         cuts = self.cut_form = self.page("Cuts")
+        self.silence_mode, self.silence_speed = silence_controls()
+        cuts.addRow("Silences", horizontal(self.silence_mode, self.silence_speed))
         self.silence = number(1.2, .05, 300, .1, " s", 2)
         self.padding = number(.18, 0, 10, .01, " s", 2)
         self.vad = number(.45, .01, .99, .01, digits=2)
@@ -189,6 +200,7 @@ class NewVideoDialog(QDialog):
         heading = QHBoxLayout()
         self.stage = QLabel(objectName="title")
         self.stage.setTextFormat(Qt.PlainText)
+        self.stage.setWordWrap(True)
         self.elapsed_label = QLabel(objectName="stamp")
         heading.addWidget(self.stage, 1)
         heading.addWidget(self.elapsed_label)
@@ -313,6 +325,7 @@ class NewVideoDialog(QDialog):
             language=self.language.text().strip() if not saved else "",
             chunk_minutes=self.chunk.value(), diarize=not saved and self.speakers.isChecked(),
             min_silence=self.silence.value(), padding=self.padding.value(), vad_threshold=self.vad.value(),
+            silence_speed=self.silence_speed.value() if self.silence_mode.currentIndex() else 0,
             offset_ms=self.offset.value(), semantic=self.semantic.currentIndex() != 2,
             scores=required(self.scores, "saved scores") if self.semantic.currentIndex() == 1 else None,
             threshold=self.threshold.value(), render=self.render.isChecked(), preset=self.preset.currentText(),

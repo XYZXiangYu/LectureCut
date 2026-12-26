@@ -7,16 +7,19 @@ import math
 import shutil
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import ExitStack
 from dataclasses import asdict, dataclass
 from fractions import Fraction
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 
 from decisions import read_cache, score_transcript, sentences
-from edit import analyze
+import edit
 from gemini_keys import configured_key
-from media import run_ffmpeg, save_json, sha256, video_info
-from render import export_timeline
+from media import decode_pcm, run_ffmpeg, save_json, sha256, video_info
+from render import RATE, export_timeline
 from semantic import apply_scores
 from timeline import load_timeline
 
@@ -41,6 +44,7 @@ class VideoSettings:
     crf: int = 19
     max_chars: int = 42
     max_lines: int = 2
+    silence_speed: float = 0
 
     def validate(self):
         for path in (self.video, self.raw, self.scores):
@@ -51,7 +55,7 @@ class VideoSettings:
         if not 1 <= self.chunk_minutes <= 45 or (self.diarize and self.chunk_minutes > 15):
             raise ValueError("Use chunks of 1–45 minutes, or up to 15 with speaker detection.")
         if not (0 < self.vad_threshold < 1 and self.min_silence > 0 and self.padding >= 0
-                and 0 <= self.threshold <= 1):
+                and 0 <= self.threshold <= 1 and (self.silence_speed == 0 or 1 <= self.silence_speed <= 32)):
             raise ValueError("Check the silence and confidence settings.")
         if not all(shutil.which(exe) for exe in ("ffmpeg", "ffprobe")):
             raise RuntimeError("Install FFmpeg and ffprobe and add them to PATH.")
@@ -74,6 +78,8 @@ def _begin(settings, info):
     signature = dict(settings=json.loads(json.dumps(asdict(settings), default=str)),
                      source=info["sha256"], raw=sha256(settings.raw) if settings.raw else None,
                      scores=sha256(settings.scores) if settings.scores else None)
+    if not settings.silence_speed:  # Match unfinished projects created before speed controls.
+        signature["settings"].pop("silence_speed")
     folder.mkdir(parents=True, exist_ok=True)
     if marker.is_file():
         if json.loads(marker.read_text(encoding="utf-8")) != signature:
@@ -86,11 +92,41 @@ def _begin(settings, info):
     return marker
 
 
-def _wait(seconds, update):
+def _wait(seconds, update, reason="Waiting for Gemini’s rate limit to reset"):
     until = time.monotonic() + seconds
     while (remaining := until - time.monotonic()) > 0:
-        update(f"Waiting for Gemini · {math.ceil(remaining)}s")
+        update(f"{reason} · {math.ceil(remaining)}s")
         time.sleep(min(1., remaining))
+
+
+def _overlap(local, remote, label, finishing):
+    """Keep cloud requests and all UI callbacks on the pipeline thread."""
+    stopped = Event()
+    percent = 0
+
+    def track(value):
+        nonlocal percent
+        if stopped.is_set():
+            raise InterruptedError()
+        percent = min(100, int(value))
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        task = pool.submit(local, track)
+
+        def annotate(message):
+            if task.done():
+                task.result()  # Surface local errors before further requests.
+                return message
+            return f"{message} · {label} {percent}%"
+
+        try:
+            result = remote(annotate)
+            while not task.done():
+                finishing(percent, f"{label} {percent}%")
+                wait([task], timeout=.25)
+            return result, task.result()
+        finally:
+            stopped.set()
 
 
 def _transcribe(settings, info, raw, report, api_key):
@@ -149,7 +185,8 @@ def _transcribe(settings, info, raw, report, api_key):
                 update("Transcribing with Gemini")
                 response = transcribe_audio(upload, fallback_model=None, diarize=settings.diarize, api_key=api_key,
                                             language_codes=[settings.language] if settings.language else None,
-                                            on_status=status, wait=lambda seconds: _wait(seconds, update))
+                                            on_status=status, wait=lambda s: _wait(s, update),
+                                            retry_wait=lambda s: _wait(s, update, "Gemini busy · Retrying"))
             state["chunks"].append(dict(index=i, offset_seconds=offset, response=response))
             state.pop("pending", None)
             save_json(checkpoint, state)
@@ -185,18 +222,29 @@ def process_video(settings: VideoSettings, progress, *, api_key=None) -> Path:
         progress(1 + int(98 * fraction), message)
 
     stage(0, 0, "Reading transcript")
+    speech = None
     if settings.raw:
         if not raw.exists() or sha256(raw) != sha256(settings.raw):
             shutil.copyfile(settings.raw, raw)
     elif not raw.exists():
-        _transcribe(settings, info, raw, lambda p, msg: stage(0, p, msg), api_key)
+        def detect(track):
+            return edit.speech_intervals(settings.video.resolve(), info, folder / "vad.json",
+                                         settings.vad_threshold, progress=track)
 
-    stage(1, 0, "Detecting speech with Silero")
+        def transcribe(annotate):
+            _transcribe(settings, info, raw, lambda p, msg: stage(0, p, annotate(msg)), api_key)
+
+        _, speech = _overlap(detect, transcribe, "Silero speech detection",
+                             lambda pct, msg: stage(1, pct / 100, msg))
+
+    stage(1, 1 if speech is not None else 0,
+          "Aligning transcript" if speech is not None else "Detecting speech with Silero")
     if not timeline.exists():
         args = SimpleNamespace(video=settings.video, from_json=raw, out_dir=folder, replace_timeline=False,
-                               min_silence=settings.min_silence, padding=settings.padding,
+                               min_silence=settings.min_silence, padding=settings.padding, silence_speed=settings.silence_speed,
                                offset_ms=settings.offset_ms, vad_threshold=settings.vad_threshold)
-        analyze(args, info=info, progress=lambda pct: stage(1, pct / 100, f"Silero speech detection · {pct}%"))
+        edit.analyze(args, info=info, speech=speech,
+                     progress=lambda pct: stage(1, pct / 100, f"Silero speech detection · {pct}%"))
     data = load_timeline(timeline)
     if (data["source"]["sha256"] != info["sha256"] or data["transcript_sha256"] != sha256(raw)
             or (folder / data["source"]["path"]).resolve() != settings.video.resolve()):
@@ -207,6 +255,19 @@ def process_video(settings: VideoSettings, progress, *, api_key=None) -> Path:
                               max_chars_per_line=settings.max_chars, max_lines=settings.max_lines,
                               include_speakers=settings.diarize)
         save_json(timeline, data)
+    with ExitStack() as stack:
+        _score_and_export(settings, data, stage, api_key, stack)
+    marker.unlink()
+    progress(100, "Project ready")
+    return timeline
+
+
+def _score_and_export(settings, data, stage, api_key, stack):
+    folder = settings.folder
+    timeline = folder / "timeline.json"
+    raw = folder / "raw.json"
+    cache = folder / "decisions.json"
+    pcm = None
     if settings.semantic and "semantic" not in data:
         stage(2, 0, "Checking semantic scores")
         original = sha256(timeline)
@@ -221,8 +282,28 @@ def process_video(settings: VideoSettings, progress, *, api_key=None) -> Path:
                 fraction = done / total
                 stage(2, fraction, f"Gemini Decision 2 · {done:,} / {total:,} sentences")
 
-            scores = score_transcript(raw, data, cache, api_key=api_key, progress=scored,
-                                      wait=lambda s: _wait(s, lambda msg: stage(2, fraction, msg)))
+            def score(annotate):
+                def countdown(msg):
+                    stage(2, fraction, annotate(msg))
+
+                return score_transcript(raw, data, cache, api_key=api_key, progress=scored,
+                                        wait=lambda s: _wait(s, countdown),
+                                        retry_wait=lambda s: _wait(s, countdown, "Gemini service error · Retrying"))
+
+            if settings.render:
+                temp = stack.enter_context(tempfile.TemporaryDirectory(dir=folder))
+                pcm = Path(temp) / "source.f32"
+                info = data["source"]
+                duration = info["frames"] / float(Fraction(info["fps"]))
+
+                def prepare(track):
+                    decode_pcm(settings.video.resolve(), info["audio_stream"], RATE, info["channels"],
+                               pcm, on_update=lambda us: track(us / (duration * 1e4)))
+
+                scores, _ = _overlap(prepare, score, "Preparing export audio",
+                                     lambda pct, msg: stage(2, 1, msg))
+            else:
+                scores = score(lambda msg: msg)
         vad = json.loads((folder / "vad.json").read_text(encoding="utf-8"))
         apply_scores(data, scores, settings.threshold, speech=vad["speech"])
         if original != sha256(timeline):
@@ -233,11 +314,8 @@ def process_video(settings: VideoSettings, progress, *, api_key=None) -> Path:
     if any((folder / f"edited.{ext}").exists() for ext in ("mp4", "srt", "vtt")):
         raise ValueError("An export already exists. Open the timeline to review it.")
     export_timeline(timeline, data, folder / "edited.mp4", subtitles_only=not settings.render,
-                    **output_options(data),
+                    **output_options(data), prepared_pcm=pcm,
                     progress=lambda pct, text: stage(3, pct / 100, text))
-    marker.unlink()
-    progress(100, "Project ready")
-    return timeline
 
 
 def output_options(data: dict) -> dict:

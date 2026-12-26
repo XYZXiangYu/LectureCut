@@ -11,7 +11,7 @@ from pathlib import Path
 from media import decode_pcm, probe, run_ffmpeg, sha256
 from semantic import retained_words
 from subtitle_builder import WordTiming, cues_to_srt, cues_to_vtt, group_words_into_cues
-from timeline import Keep, keep_segments, remap_words
+from timeline import Keep, timeline_segments, remap_words
 
 RATE = 48000
 
@@ -20,7 +20,11 @@ def selection(keeps: list[Keep]) -> str:
     """Balanced tree avoids a deep filter expression and O(cuts) work per frame."""
     if len(keeps) == 1:
         k = keeps[0]
-        return f"between(n,{k.start},{k.end - 1})"
+        inside = f"between(n,{k.start},{k.end - 1})"
+        if k.compressed:
+            # Exactly length frames, evenly distributed from the first source frame.
+            return f"({inside}*lt(mod((n-{k.start})*{k.length},{k.end-k.start}),{k.length}))"
+        return inside
     mid = len(keeps) // 2
     return (f"if(lt(n,{keeps[mid].start}),"
             f"{selection(keeps[:mid])},{selection(keeps[mid:])})")
@@ -46,10 +50,21 @@ def joined_audio(pcm: Path, channels: int, fps: Fraction, keeps: list[Keep]):
             # Leave at least a fade's worth of audio for the last block.
             pos = 0
             while pos < length:
-                count = min(2 * RATE, length - pos)
+                count = min(int(2 * RATE / k.rate), length - pos)
                 if 0 < length - pos - count < fade:
                     count = length - pos
-                block = f.read(count * stride).ljust(count * stride, b"\0")
+                if k.compressed:
+                    # Average each source sample range, keeping memory bounded even for long gaps.
+                    size = samples(k.end) - samples(k.start)
+                    edges = np.arange(pos, pos + count + 1, dtype=np.int64) * size // length
+                    width = (edges[-1] - edges[0]) * stride
+                    raw = f.read(width).ljust(width, b"\0")
+                    audio = np.frombuffer(raw, dtype="<f4").reshape(-1, channels)
+                    reduced = np.add.reduceat(audio, edges[:-1] - edges[0], axis=0)
+                    reduced /= np.diff(edges)[:, None]
+                    block = reduced.tobytes()
+                else:
+                    block = f.read(count * stride).ljust(count * stride, b"\0")
                 if fade and (pos == 0 or pos + count == length):
                     audio = np.frombuffer(block, dtype="<f4").reshape(-1, channels).copy()
                     ramp = np.linspace(0, 1, fade, dtype=np.float32)[:, None]
@@ -63,19 +78,20 @@ def joined_audio(pcm: Path, channels: int, fps: Fraction, keeps: list[Keep]):
 
 
 def render_video(source: Path, info: dict, keeps: list[Keep], target: Path,
-                 *, preset: str = "veryfast", crf: int = 19, progress=None) -> None:
+                 *, preset: str = "veryfast", crf: int = 19, progress=None, prepared_pcm=None) -> None:
     """Render to a caller-owned staging directory. Never overwrite the source."""
     fps = Fraction(info["fps"])
     frames = info["frames"]
     channels = info["channels"]
-    pcm = target.parent / "source.f32"
+    pcm = prepared_pcm or target.parent / "source.f32"
     def decoded(us):
         if progress:
             elapsed = us / 1e6
             progress(2 + min(8, int(8 * elapsed * fps / frames)), "Preparing audio")
 
-    decoded(0)
-    decode_pcm(source, info["audio_stream"], RATE, channels, pcm, on_update=decoded)
+    if prepared_pcm is None:
+        decoded(0)
+        decode_pcm(source, info["audio_stream"], RATE, channels, pcm, on_update=decoded)
     if not pcm.stat().st_size:
         raise ValueError("No audio to render.")
     # Normalize VFR to the project frame grid and keep the original A/V offset.
@@ -139,7 +155,7 @@ def _file_state(path: Path):
 
 
 def export_timeline(path: Path, data: dict, target: Path, *, subtitles_only=False,
-                    preset="veryfast", crf=19, subtitle_settings=None, progress=None):
+                    preset="veryfast", crf=19, subtitle_settings=None, progress=None, prepared_pcm=None):
     """Render a caller-owned timeline snapshot, including unsaved desktop changes."""
     info = data["source"]
     source = (path.parent / info["path"]).resolve()
@@ -154,7 +170,7 @@ def export_timeline(path: Path, data: dict, target: Path, *, subtitles_only=Fals
     if progress:
         progress(1, "Synchronizing subtitles")
     fps = Fraction(info["fps"])
-    keeps = keep_segments(info["frames"], data["cuts"])
+    keeps = timeline_segments(data)
     duration = float(sum(k.length for k in keeps) / fps)
     words = remap_words([WordTiming(**w) for w in retained_words(data)], keeps, fps)
     cues = group_words_into_cues(words, media_duration=duration, **(subtitle_settings or {}))
@@ -164,7 +180,8 @@ def export_timeline(path: Path, data: dict, target: Path, *, subtitles_only=Fals
         (stage / "edited.srt").write_text(cues_to_srt(cues), encoding="utf-8")
         (stage / "edited.vtt").write_text(cues_to_vtt(cues), encoding="utf-8")
         if not subtitles_only:
-            render_video(source, info, keeps, stage / "edited.mp4", preset=preset, crf=crf, progress=progress)
+            render_video(source, info, keeps, stage / "edited.mp4", preset=preset, crf=crf,
+                         progress=progress, prepared_pcm=prepared_pcm)
         if progress:
             progress(99, "Finalizing files")
         for out in outputs:

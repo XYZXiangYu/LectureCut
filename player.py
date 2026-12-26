@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 
 from decisions import sentences
 from key_dialog import manage_key
-from new_video import NewVideoDialog
+from new_video import NewVideoDialog, silence_controls
 from pipeline import output_options
 from player_widgets import (
     AMBER, MINT, SOFT, STYLE, VIOLET, RowPainter, Rows, Ruler, button, icon, stamp, time_range,
@@ -254,7 +254,8 @@ class Player(QMainWindow):
         self.speed.setCurrentIndex(2)
         self.speed.setFocusPolicy(Qt.NoFocus)
         self.speed.setToolTip("Playback speed")
-        self.speed.currentTextChanged.connect(lambda text: setattr(self.mpv, "speed", float(text[:-1])))
+        self.speed.currentTextChanged.connect(self.update_speed)
+        self.applied_speed = None
         row.addWidget(self.speed)
         self.sound = button("", self.toggle_mute, "volume", "Mute   M", "flat")
         row.addWidget(self.sound)
@@ -272,6 +273,15 @@ class Player(QMainWindow):
         left.addWidget(controls)
 
         self.panel, panel = box(True, 12, 8, "panel")
+        silence_line, row = box()
+        self.silence_mode, self.silence_speed = silence_controls()
+        row.addWidget(label("Silences", "sub"))
+        row.addWidget(self.silence_mode)
+        row.addWidget(self.silence_speed)
+        row.addStretch()
+        self.silence_mode.currentIndexChanged.connect(self.apply_silence)
+        self.silence_speed.valueChanged.connect(self.apply_silence)
+        panel.addWidget(silence_line)
         self.semantic_line, row = box()
         self.semantic = QCheckBox("Semantic cuts")
         self.semantic.clicked.connect(lambda on: self.change(enabled=on))
@@ -435,6 +445,12 @@ class Player(QMainWindow):
 
     def sync_edit(self):
         s = self.session
+        speed = self.clock.silence_speed
+        with QSignalBlocker(self.silence_mode), QSignalBlocker(self.silence_speed):
+            self.silence_mode.setCurrentIndex(int(bool(speed)))
+            self.silence_speed.setEnabled(bool(speed))
+            if speed:
+                self.silence_speed.setValue(speed)
         self.semantic_line.setVisible(s.settings is not None)
         if s.settings:
             with QSignalBlocker(self.number), QSignalBlocker(self.threshold):
@@ -447,7 +463,7 @@ class Player(QMainWindow):
         self.hidden = {c["id"] for c in active if is_semantic(c)}
         self.silence_count.setText(f"●  {len(active)-len(self.hidden)} silence")
         self.ai_count.setText(f"●  {len(self.hidden)} semantic")
-        self.stats.setText(f"{stamp(self.clock.original-self.clock.duration)} saved   ·   {len(active)} cuts")
+        self.stats.setText(f"{stamp(self.clock.original-self.clock.duration)} saved   ·   {len(active)} edits")
         self.undo.setEnabled(bool(s.undo_stack))
         self.redo.setEnabled(bool(s.redo_stack))
         self.status.setText("Unsaved changes" if s.dirty else "Saved")
@@ -464,7 +480,7 @@ class Player(QMainWindow):
                 a = cut["start_frame"]/self.frame_rate
                 b = cut["end_frame"]/self.frame_rate
                 if not self.original:
-                    a = b = self.clock.edited_time(a)
+                    a, b = self.clock.edited_time(a), self.clock.edited_time(b)
                 self.ruler.marks.append((a, b, is_semantic(cut)))
         self.ruler.update()
 
@@ -532,6 +548,8 @@ class Player(QMainWindow):
             reason = c["reason"].removeprefix("cut_").replace("_", " ").capitalize()
             if active and c.get("manual_override") is True:
                 title = "Manual cut"
+            elif active and not ai and self.clock.silence_speed:
+                title = f"Silence at {self.clock.silence_speed:g}×"
             elif active:
                 title = f"{reason} removed"
             elif restored:
@@ -574,7 +592,8 @@ class Player(QMainWindow):
             b.setIcon(icon("close" if stopping else "play"))
         self.restore_btn.setEnabled(bool(c and (not is_semantic(c) or self.session.settings["enabled"])))
         self.restore_btn.setText("Restore" if c and c["enabled"] else
-                                 "Cut sentence" if c and is_semantic(c) else "Cut silence")
+                                 "Cut sentence" if c and is_semantic(c) else
+                                 "Speed up" if self.clock.silence_speed else "Cut silence")
         self.restore_btn.setVisible(bool(c))
         self.restore_btn.setIcon(icon("undo" if c and c["enabled"] else "cut"))
         self.auto_btn.setVisible(bool(c and is_semantic(c) and c["manual_override"] is not None))
@@ -632,7 +651,9 @@ class Player(QMainWindow):
         self._loading = time.monotonic()
         media = str(self.session.source) if original else self.clock.edl(self.session.source)
         self.mpv.pause = True
-        self.mpv.loadfile(media, start=f"{self.position:.6f}")
+        start = self.position if original else self.clock.media_time(self.position)
+        self.mpv.loadfile(media, start=f"{start:.6f}")
+        self.update_speed()
         self.caption = None
         self.set_running(playing)
         self.refresh_position()
@@ -665,7 +686,9 @@ class Player(QMainWindow):
             return
         self.position = min(max(0, pos), max(0, self.total() - .05))
         self._loading = time.monotonic()
-        self.mpv.seek(self.position, "absolute", "exact")
+        target = self.position if self.original else self.clock.media_time(self.position)
+        self.mpv.seek(target, "absolute", "exact")
+        self.update_speed()
         self.refresh_position()
 
     def preview_selected(self, original=True):
@@ -722,12 +745,23 @@ class Player(QMainWindow):
         if row:
             self.change([row["id"]], None)
 
-    def change(self, ids=(), override=None, *, threshold=None, enabled=None, replay=None):
+    def apply_silence(self):
+        self.change(silence_speed=self.silence_speed.value() if self.silence_mode.currentIndex() else 0)
+
+    def update_speed(self):
+        rate = 1 if self.original else self.clock.playback_rate(self.position)
+        speed = float(self.speed.currentText()[:-1]) * rate
+        if self.applied_speed != speed:
+            self.mpv.speed = speed
+            self.applied_speed = speed
+
+    def change(self, ids=(), override=None, *, threshold=None, enabled=None, replay=None, silence_speed=None):
         self.throttle.stop()
         source = self.source_position()
         before = self.clock.keeps
         try:
-            if not self.session.change(ids, override, threshold=threshold, enabled=enabled):
+            if not self.session.change(ids, override, threshold=threshold, enabled=enabled,
+                                       silence_speed=silence_speed):
                 return
         except ValueError as exc:
             self.sync_edit()
@@ -755,6 +789,8 @@ class Player(QMainWindow):
         if self._closed:
             return
         now = self.mpv.time_pos
+        if now is not None and not self.original:
+            now = self.clock.from_media(now)
         if self._loading is not None:
             elapsed = time.monotonic() - self._loading
             if now is None or self.mpv.seeking or abs(now-self.position) > max(.2, elapsed*2.5):
@@ -783,6 +819,7 @@ class Player(QMainWindow):
             self.set_running(False)
         if abs(self.position-pos) > .0001 or self.caption is None:
             self.position = pos
+            self.update_speed()
             self.refresh_position()
 
     def refresh_position(self):

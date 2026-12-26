@@ -9,10 +9,11 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from media import probe, save_json, sha256
+from media import decode_pcm, probe, save_json, sha256
 from pipeline import VideoSettings, process_video, suggested_folder
 from timeline import load_timeline
 
@@ -39,6 +40,72 @@ class PipelineTests(unittest.TestCase):
 
     def report(self, percent, stage):
         self.ticks.append(percent)
+
+    def test_local_work_overlaps_cloud_stages_and_is_reused(self):
+        detecting, decoding = Event(), Event()
+        speech = [[0, 1], [60, 61]]
+        paths = []
+
+        def detect(source, info, cache, threshold, *, progress):
+            progress(42)
+            detecting.set()
+            save_json(cache, dict(speech=speech))
+            return speech
+
+        def transcribe(settings, info, raw, report, key):
+            self.assertTrue(detecting.wait(5))
+            shutil.copyfile(self.raw, raw)
+
+        def prepare(source, stream, rate, channels, target, **kwargs):
+            paths.append(target)
+            decoding.set()
+            decode_pcm(source, stream, rate, channels, target, **kwargs)
+
+        def score(*args, **kwargs):
+            self.assertTrue(decoding.wait(5))
+            kwargs["progress"](2, 2)
+            return {}
+
+        with patch("edit.speech_intervals", side_effect=detect) as vad, \
+                patch("pipeline._transcribe", side_effect=transcribe), \
+                patch("pipeline.decode_pcm", side_effect=prepare), \
+                patch("pipeline.score_transcript", side_effect=score), \
+                patch("pipeline.apply_scores"), \
+                patch("render.decode_pcm", side_effect=AssertionError("duplicate decode")):
+            process_video(replace(self.options, semantic=True), self.report, api_key="test")
+        vad.assert_called_once()
+        self.assertEqual(len(paths), 1)
+        self.assertFalse(paths[0].parent.exists())
+        self.assertTrue((self.folder / "edited.mp4").exists())
+        self.assertEqual(sorted(self.ticks), self.ticks)
+
+    def test_cancel_during_score_wait_cleans_up_audio(self):
+        started, cancelled = Event(), Event()
+        messages = []
+
+        def prepare(*args, on_update):
+            on_update(31_000_000)
+            started.set()
+            self.assertTrue(cancelled.wait(5))
+            on_update(62_000_000)
+
+        def score(*args, **kwargs):
+            self.assertTrue(started.wait(5))
+            kwargs["wait"](65)
+
+        def cancel(percent, message):
+            if "Waiting for Gemini" in message:
+                messages.append(message)
+                cancelled.set()
+                raise InterruptedError()
+
+        with patch("pipeline.decode_pcm", side_effect=prepare), \
+                patch("pipeline.score_transcript", side_effect=score), \
+                self.assertRaises(InterruptedError):
+            process_video(replace(self.options, raw=self.raw, semantic=True), cancel, api_key="test")
+        self.assertIn("rate limit to reset", messages[0])
+        self.assertIn("Preparing export audio 50%", messages[0])
+        self.assertFalse(any(p.is_dir() for p in self.folder.iterdir()))
 
     def test_short_video_cli_uploads_only_audio_and_cleans_up_on_failure(self):
         from transcribe import transcribe_with_chunking

@@ -50,9 +50,11 @@ The last line clears the variable from this shell. Already launched applications
 Open **Lecture Cut.cmd** and click **New video** or press **Ctrl+N**. You can also drag a video onto the launcher. Choose a recording and a new or empty project folder. The suggested folder sits beside the video and gets a unique name so an existing edit stays intact.
 
 1. In **Transcript**, use Gemini Transcribe 1 or select a matching saved `raw.json`. Set an optional language hint and time correction. Audio from the selected video normally uses 0 ms. Speaker detection limits chunks to 15 minutes.
-2. In **Cuts**, set minimum silence, speech padding and the Silero sensitivity threshold. Choose Gemini Decision 2, a matching `decisions.json`, or **Silence only**. The initial semantic confidence is 0.95.
+2. In **Cuts**, choose **Remove** (default) or **Speed up** for silences. Set a multiplier from 1× to 32×. At 4×, an eight-second gap after padding takes two seconds. Speech padding stays at normal speed. Set minimum silence and the Silero sensitivity threshold. Choose Gemini Decision 2, a matching `decisions.json`, or **Silence only**. The initial semantic confidence is 0.95.
 3. In **Output**, set subtitle line length and line count, H.264 preset and CRF quality. Leave **Render edited.mp4** checked to create the video immediately. Turning it off still creates the timeline and synchronized subtitles.
 4. Click **Start processing**. The bar shows the current operation, overall progress and elapsed time. The completed timeline opens paused. **Open folder** reveals `timeline.json`, `raw.json`, local caches, `edited.srt`, `edited.vtt` and the optional `edited.mp4`. Later GUI exports reuse the project's encoding and subtitle settings.
+
+Change **Silences** in the player to try different speeds without rerunning Gemini. Restore a specific pause to keep it at normal speed. Semantic cuts still remove selected speech. Save the timeline and export again to update the files. The CLI equivalent is `edit.py analyze --silence-speed 4`. Export rounds each accelerated pause to the nearest frame, keeping at least one frame. Background sounds in those pauses rise in pitch.
 
 **Cloud and offline processing.** The dialog shows what will go to Gemini before each run. Cloud transcription sends aligned 16 kHz mono FLAC audio and optional language and speaker settings. Decision scoring sends transcript text. For an offline run, select **Use saved transcript** and either **Use saved scores** or **Silence only**. The saved files must match the recording. Keep these project files private.
 
@@ -203,4 +205,6 @@ python -m unittest discover
 
 ## License
 
-LectureCut is source-available under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE). It grants MIT-style permissions subject to the exclusion in section 2 for Anthropic and related parties. Independent developers can use their preferred tools under the conditions in section 2(c). Third-party dependencies retain their respective licenses.
+Copyright (c) 2026 XYZXiangYu
+
+LectureCut is source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE) (`PolyForm-Noncommercial-1.0.0`). Third-party dependencies retain their respective licenses.

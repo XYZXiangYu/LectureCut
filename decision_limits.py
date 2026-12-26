@@ -22,11 +22,12 @@ class DecisionBudget:
     """Reserve each attempt before sending it. No keys or transcript data are stored."""
 
     def __init__(self, tpm: int = DEFAULT_TPM, rpm: int = DEFAULT_RPM, path: Path = USAGE_DB,
-                 *, rpd: int = DEFAULT_RPD, wait=None):
+                 *, rpd: int = DEFAULT_RPD, wait=None, retry_wait=None):
         if min(tpm, rpm, rpd) <= 0:
             raise ValueError("TPM, RPM and RPD must be positive.")
         self.tpm, self.rpm, self.rpd, self.path = tpm, rpm, rpd, path
         self.wait = wait or time.sleep
+        self.retry_wait = retry_wait or self.wait
 
     def reserve(self, estimate: int) -> int:
         if not 0 < estimate <= self.tpm:

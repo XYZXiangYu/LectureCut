@@ -107,6 +107,7 @@ def _run_model_interaction(
     max_attempts: int,
     on_status=None,
     wait=None,
+    retry_wait=None,
 ) -> dict[str, Any]:
     """Run a single model interaction with transient retry and optional background polling."""
     request_kwargs: dict[str, Any] = {
@@ -136,12 +137,12 @@ def _run_model_interaction(
             break
         except Exception as exc:
             msg = str(exc).lower()
+            limited = "429" in msg or "resource_exhausted" in msg
             is_transient = (
                 "503" in msg
-                or "429" in msg
+                or limited
                 or "high demand" in msg
                 or "service_unavailable" in msg
-                or "resource_exhausted" in msg
             )
             if not is_transient or attempt == max_attempts:
                 raise
@@ -149,7 +150,8 @@ def _run_model_interaction(
                 f"  {model} busy (attempt {attempt}/{max_attempts}). Retrying in {delay}s...",
                 flush=True,
             )
-            (wait or time.sleep)(delay)
+            pause = wait if limited else retry_wait or wait
+            (pause or time.sleep)(delay)
             delay = min(delay * 2, 30)
 
     if background:
@@ -172,6 +174,7 @@ def transcribe_audio(
     keep_remote: bool = False,
     on_status=None,
     wait=None,
+    retry_wait=None,
     api_key: str | None = None,
 ) -> dict[str, Any]:
     """Upload audio to Gemini Files API and transcribe with word-level timestamps."""
@@ -216,7 +219,7 @@ def transcribe_audio(
                     transcription_config=transcription_config,
                     background=background,
                     max_attempts=2 if has_fallback else 5,
-                    on_status=on_status, wait=wait,
+                    on_status=on_status, wait=wait, retry_wait=retry_wait,
                 )
             except InterruptedError:
                 raise

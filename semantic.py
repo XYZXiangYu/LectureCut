@@ -7,7 +7,7 @@ from bisect import bisect_left, bisect_right
 from fractions import Fraction
 
 from decisions import MODEL, sentences
-from timeline import keep_segments
+from timeline import timeline_segments
 
 
 def is_semantic(cut: dict) -> bool:
@@ -115,7 +115,7 @@ def apply_scores(data: dict, cache: dict, threshold: float, *, speech: list | No
         cut["enabled"] = should_cut(cut, settings)
         cuts.append(cut)
     settings["unavailable"] = skipped
-    keep_segments(info["frames"], cuts)
+    timeline_segments(data, cuts)
     data.update(semantic=settings, cuts=cuts)
 
 
@@ -137,8 +137,8 @@ def summary(data: dict) -> str:
     active = sum(c["enabled"] for c in layer)
     review = sum(bool(c["review"]) and c["manual_override"] is None
                  and c["probability"] >= settings["threshold"] for c in layer)
-    before = sum(k.length for k in keep_segments(info["frames"], base))
-    after = sum(k.length for k in keep_segments(info["frames"], data["cuts"]))
+    before = sum(k.length for k in timeline_segments(data, base))
+    after = sum(k.length for k in timeline_segments(data))
     state = "on" if settings["enabled"] else "off"
     return (f"Semantic cuts {state} at {settings['threshold']:g}. {active} active, "
             f"{review} for review, {len(settings['unavailable'])} without a frame. "

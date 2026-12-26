@@ -155,7 +155,7 @@ def request_batch(context: list[dict], targets: list[dict], estimate: int,
                     detail = safe_error(exc, key)[:500]
                     raise RuntimeError(f"{MODEL} request failed ({code or type(exc).__name__}): {detail}") from None
                 print(f"Gemini returned {code}. Waiting at least {delay:.1f}s before retry.", flush=True)
-                budget.wait(delay)
+                (budget.wait if code == 429 else budget.retry_wait)(delay)
     usage = response.usage.model_dump(exclude_none=True) if response.usage else {}
     budget.account(ticket, usage.get("total_input_tokens") or estimate)
     if not response.answers or set(response.answers) != set(questions):
@@ -167,11 +167,11 @@ def request_batch(context: list[dict], targets: list[dict], estimate: int,
 def score_transcript(raw: Path, data: dict, path: Path, batch_size: int = 275,
                      refresh: bool = False, tpm_limit: int = DEFAULT_TPM,
                      rpm_limit: int = DEFAULT_RPM, rpd_limit: int = DEFAULT_RPD, *,
-                     progress=None, wait=None, api_key=None) -> dict:
+                     progress=None, wait=None, retry_wait=None, api_key=None) -> dict:
     if not 1 <= batch_size <= 1000:
         raise ValueError("Batch size must be 1 to 1000.")
     # Keep a 5% margin because token counts are estimated until the response arrives.
-    budget = DecisionBudget(tpm_limit * 95 // 100, rpm_limit, rpd=rpd_limit, wait=wait)
+    budget = DecisionBudget(tpm_limit * 95 // 100, rpm_limit, rpd=rpd_limit, wait=wait, retry_wait=retry_wait)
     if raw.resolve() == path.resolve() or sha256(raw) != data["transcript_sha256"]:
         raise ValueError("Provide the original raw transcript matching the timeline.")
     source = extract_words(json.loads(raw.read_text(encoding="utf-8-sig")))

@@ -19,10 +19,10 @@ from render import export_timeline
 from semantic import apply_scores, check_threshold, is_semantic, should_cut, summary
 from subtitle_options import add_subtitle_options, subtitle_options
 from subtitle_builder import extract_words, format_srt_time
-from timeline import correct_words, keep_segments, load_timeline, silence_cuts
+from timeline import correct_words, keep_segments, load_timeline, silence_cuts, timeline_segments
 
 
-def analyze(args: argparse.Namespace, *, info=None, progress=None) -> Path:
+def analyze(args: argparse.Namespace, *, info=None, progress=None, speech=None) -> Path:
     source = args.video.resolve(strict=True)
     raw = args.from_json.resolve(strict=True)
     folder = args.out_dir.resolve()
@@ -44,11 +44,13 @@ def analyze(args: argparse.Namespace, *, info=None, progress=None) -> Path:
         info["path"] = str(source)
     fps = Fraction(info["fps"])
     duration = float(info["frames"] / fps)
-    speech = speech_intervals(source, info, cache, args.vad_threshold, progress=progress)
+    if speech is None:
+        speech = speech_intervals(source, info, cache, args.vad_threshold, progress=progress)
     corrected, stats = correct_words(words, speech, duration, args.offset_ms / 1000)
     cuts = silence_cuts(corrected, speech, info["frames"], fps, args.min_silence, args.padding)
-    keep_segments(info["frames"], cuts)
-    settings = dict(min_silence=args.min_silence, padding=args.padding,
+    speed = getattr(args, "silence_speed", 0)
+    keep_segments(info["frames"], cuts, speed)
+    settings = dict(min_silence=args.min_silence, padding=args.padding, silence_speed=speed,
                     vad_threshold=args.vad_threshold, offset_ms=args.offset_ms)
     timeline = dict(version=1, source=info, transcript_sha256=sha256(raw), settings=settings,
                     corrections=stats, cuts=cuts, words=[asdict(w) for w in corrected])
@@ -72,7 +74,7 @@ def change_cuts(path: Path, data: dict, ids: list[str], enabled: bool | None) ->
             cut["enabled"] = should_cut(cut, data["semantic"])
         else:
             cut["enabled"] = enabled
-    keep_segments(data["source"]["frames"], data["cuts"])
+    timeline_segments(data)
     save_json(path, data)
     print("Saved the timeline. Run render to refresh video and subtitles.")
 
@@ -93,7 +95,7 @@ def update_semantic(path: Path, data: dict, args: argparse.Namespace) -> None:
         for cut in data["cuts"]:
             if is_semantic(cut):
                 cut["enabled"] = should_cut(cut, data["semantic"])
-        keep_segments(data["source"]["frames"], data["cuts"])
+        timeline_segments(data)
     elif args.off:
         raise ValueError("Score a transcript first.")
     else:
@@ -127,6 +129,9 @@ def list_cuts(data: dict, args: argparse.Namespace) -> None:
         start = format_srt_time(float(cut["start_frame"] / fps))
         end = format_srt_time(float(cut["end_frame"] / fps))
         state = "cut" if cut["enabled"] else "restored"
+        speed = data.get("settings", {}).get("silence_speed")
+        if speed and cut["enabled"] and cut["reason"] == "silence":
+            state = f"{speed:g}×"
         detail = ""
         if is_semantic(cut):
             if not cut["enabled"] and cut["manual_override"] is not False:
@@ -160,6 +165,7 @@ def build_parser() -> argparse.ArgumentParser:
     analysis.add_argument("--replace-timeline", action="store_true", help="Discard existing cut overrides.")
     analysis.add_argument("--offset-ms", type=float, default=0, help="Add this offset to all word times.")
     analysis.add_argument("--min-silence", type=float, default=1.2, help="Minimum gap in seconds.")
+    analysis.add_argument("--silence-speed", type=float, default=0, help="Speed up pauses 1–32× (0 removes them).")
     analysis.add_argument("--padding", type=float, default=.18, help="Seconds retained on each speech edge.")
     analysis.add_argument("--vad-threshold", type=float, default=.45)
     analysis.add_argument("--render", action="store_true", help="Also export the video and subtitles.")
@@ -221,7 +227,7 @@ def main(argv: list[str] | None = None) -> int:
             list_cuts(data, args)
         if "semantic" in data:
             print(summary(data))
-        frames = sum(k.length for k in keep_segments(info["frames"], data["cuts"]))
+        frames = sum(k.length for k in timeline_segments(data))
         saved = float((info["frames"] - frames) / fps)
         print(f"{sum(c['enabled'] for c in data['cuts'])} active cuts, "
               f"{saved:.3f}s removed, {float(frames / fps):.3f}s retained.", flush=True)
