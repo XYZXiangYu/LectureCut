@@ -1,0 +1,4 @@
+-r requirements.txt
+PySide6-Essentials>=6.10,<7
+mpv>=1.0.8,<2
+pywin32>=311,<400; sys_platform == "win32"

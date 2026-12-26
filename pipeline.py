@@ -1,0 +1,247 @@
+"""Create one self-contained edit project from a video, with optional cloud stages."""
+
+from __future__ import annotations
+
+import json
+import math
+import shutil
+import tempfile
+import time
+from dataclasses import asdict, dataclass
+from fractions import Fraction
+from pathlib import Path
+from types import SimpleNamespace
+
+from decisions import read_cache, score_transcript, sentences
+from edit import analyze
+from gemini_keys import configured_key
+from media import run_ffmpeg, save_json, sha256, video_info
+from render import export_timeline
+from semantic import apply_scores
+from timeline import load_timeline
+
+
+@dataclass(frozen=True)
+class VideoSettings:
+    video: Path
+    folder: Path
+    raw: Path | None = None
+    language: str = ""
+    chunk_minutes: int = 45
+    diarize: bool = False
+    min_silence: float = 1.2
+    padding: float = .18
+    vad_threshold: float = .45
+    offset_ms: int = 0
+    semantic: bool = True
+    scores: Path | None = None
+    threshold: float = .95
+    render: bool = True
+    preset: str = "veryfast"
+    crf: int = 19
+    max_chars: int = 42
+    max_lines: int = 2
+
+    def validate(self):
+        for path in (self.video, self.raw, self.scores):
+            if path is not None and not path.is_file():
+                raise ValueError(f"File not found: {path}")
+        if self.folder.exists() and not self.folder.is_dir():
+            raise ValueError("Choose a project folder, not a file.")
+        if not 1 <= self.chunk_minutes <= 45 or (self.diarize and self.chunk_minutes > 15):
+            raise ValueError("Use chunks of 1–45 minutes, or up to 15 with speaker detection.")
+        if not (0 < self.vad_threshold < 1 and self.min_silence > 0 and self.padding >= 0
+                and 0 <= self.threshold <= 1):
+            raise ValueError("Check the silence and confidence settings.")
+        if not all(shutil.which(exe) for exe in ("ffmpeg", "ffprobe")):
+            raise RuntimeError("Install FFmpeg and ffprobe and add them to PATH.")
+
+
+def suggested_folder(video: Path) -> Path:
+    base = video.parent / f"{video.stem} - edit"
+    folder = base
+    n = 2
+    while folder.exists():
+        folder = base.with_name(f"{base.name} ({n})")
+        n += 1
+    return folder
+
+
+def _begin(settings, info):
+    """Only reuse a partial project with exactly the same inputs and settings."""
+    folder = settings.folder
+    marker = folder / ".processing.json"
+    signature = dict(settings=json.loads(json.dumps(asdict(settings), default=str)),
+                     source=info["sha256"], raw=sha256(settings.raw) if settings.raw else None,
+                     scores=sha256(settings.scores) if settings.scores else None)
+    folder.mkdir(parents=True, exist_ok=True)
+    if marker.is_file():
+        if json.loads(marker.read_text(encoding="utf-8")) != signature:
+            raise ValueError("This unfinished project has different settings or inputs. Choose an empty folder.")
+    elif any(folder.iterdir()):
+        raise ValueError("Choose a new or empty project folder to keep existing files safe.")
+    else:
+        with marker.open("x", encoding="utf-8") as f:
+            json.dump(signature, f)
+    return marker
+
+
+def _wait(seconds, update):
+    until = time.monotonic() + seconds
+    while (remaining := until - time.monotonic()) > 0:
+        update(f"Waiting for Gemini · {math.ceil(remaining)}s")
+        time.sleep(min(1., remaining))
+
+
+def _transcribe(settings, info, raw, report, api_key):
+    """Extract aligned audio only. A partial checkpoint never passes as a final transcript."""
+    from transcribe import (ESTIMATED_TOKENS_PER_SECOND, TokenRateLimiter, fetch_interaction,
+                            get_media_duration, transcribe_audio)
+
+    checkpoint = settings.folder / "transcription.partial.json"
+    state = json.loads(checkpoint.read_text(encoding="utf-8")) if checkpoint.exists() else {"chunks": []}
+    duration = info["frames"] / float(Fraction(info["fps"]))
+    limiter = TokenRateLimiter(95_000)
+    with tempfile.TemporaryDirectory(dir=settings.folder) as temp:
+        report(0, "Extracting audio")
+        # The FLAC segment muxer can put the entire recording's duration in the last
+        # file. Split on exact PCM sample boundaries and encode each upload separately.
+        run_ffmpeg(["-i", str(settings.video.resolve()), "-map", f"0:{info['audio_stream']}",
+                    "-map_metadata", "-1", "-map_chapters", "-1",
+                    "-af", "aresample=16000:async=1:first_pts=0,asetnsamples=n=1600:p=0",
+                    "-ac", "1", "-c:a", "pcm_s16le",
+                    "-f", "segment", "-segment_time", str(settings.chunk_minutes * 60),
+                    "-reset_timestamps", "1", str(Path(temp) / "chunk_%05d.wav")],
+                   on_update=lambda us: report(min(.12, .12 * us / (duration * 1e6)), "Extracting audio"))
+        parts = sorted(Path(temp).glob("chunk_*.wav"))
+        if not parts or len(state["chunks"]) > len(parts):
+            raise ValueError("Could not verify the extracted audio chunks.")
+        offset = 0.
+        for i, part in enumerate(parts):
+            length = get_media_duration(part)
+            if not length or length <= 0 or not math.isfinite(length):
+                raise ValueError(f"Could not measure {part.name}.")
+            if i < len(state["chunks"]):
+                offset += length
+                continue
+
+            def update(text):
+                report(.12 + .88 * i / len(parts), f"Audio {i+1}/{len(parts)} · {text}")
+
+            def status(interaction_id, value):
+                if value in ("failed", "cancelled"):
+                    state.pop("pending", None)
+                    save_json(checkpoint, state)
+                elif state.get("pending") != interaction_id:
+                    state["pending"] = interaction_id
+                    save_json(checkpoint, state)
+                update(value.replace("_", " ").capitalize())
+
+            if state.get("pending"):
+                update("Resuming transcription")
+                response = fetch_interaction(state["pending"], on_status=status, api_key=api_key)
+            else:
+                update("Preparing upload")
+                upload = part.with_suffix(".flac")
+                run_ffmpeg(["-i", str(part), "-c:a", "flac", str(upload)])
+                limiter.wait_for_budget(math.ceil(length * ESTIMATED_TOKENS_PER_SECOND),
+                                        wait=lambda seconds: _wait(seconds, update))
+                update("Transcribing with Gemini")
+                response = transcribe_audio(upload, fallback_model=None, diarize=settings.diarize, api_key=api_key,
+                                            language_codes=[settings.language] if settings.language else None,
+                                            on_status=status, wait=lambda seconds: _wait(seconds, update))
+            state["chunks"].append(dict(index=i, offset_seconds=offset, response=response))
+            state.pop("pending", None)
+            save_json(checkpoint, state)
+            offset += length
+    save_json(raw, state)
+    checkpoint.unlink(missing_ok=True)
+
+
+def process_video(settings: VideoSettings, progress, *, api_key=None) -> Path:
+    """Run on a worker. Progress reports (percent, stage) and may raise InterruptedError."""
+    progress(0, "Checking video and settings")
+    settings.validate()
+    folder = settings.folder
+    raw = folder / "raw.json"
+    timeline = folder / "timeline.json"
+    cache = folder / "decisions.json"
+    info = video_info(settings.video.resolve())
+    if not api_key and (settings.raw is None or (settings.semantic and not settings.scores)):
+        api_key = configured_key()[0]
+    if not api_key and (
+            (not settings.raw and not raw.exists()) or
+            (settings.semantic and not settings.scores and not cache.exists())):
+        raise ValueError("Add a Gemini API key or select saved inputs for offline processing.")
+    marker = _begin(settings, info)
+
+    # Allocate more of the bar to the stages that actually run for this project.
+    weights = [3 if settings.raw or raw.exists() else 45, 20,
+               (2 if settings.scores else 22) if settings.semantic else 0,
+               45 if settings.render else 3]
+
+    def stage(index, portion, message):
+        fraction = (sum(weights[:index]) + weights[index] * portion) / sum(weights)
+        progress(1 + int(98 * fraction), message)
+
+    stage(0, 0, "Reading transcript")
+    if settings.raw:
+        if not raw.exists() or sha256(raw) != sha256(settings.raw):
+            shutil.copyfile(settings.raw, raw)
+    elif not raw.exists():
+        _transcribe(settings, info, raw, lambda p, msg: stage(0, p, msg), api_key)
+
+    stage(1, 0, "Detecting speech with Silero")
+    if not timeline.exists():
+        args = SimpleNamespace(video=settings.video, from_json=raw, out_dir=folder, replace_timeline=False,
+                               min_silence=settings.min_silence, padding=settings.padding,
+                               offset_ms=settings.offset_ms, vad_threshold=settings.vad_threshold)
+        analyze(args, info=info, progress=lambda pct: stage(1, pct / 100, f"Silero speech detection · {pct}%"))
+    data = load_timeline(timeline)
+    if (data["source"]["sha256"] != info["sha256"] or data["transcript_sha256"] != sha256(raw)
+            or (folder / data["source"]["path"]).resolve() != settings.video.resolve()):
+        raise ValueError("The unfinished timeline has different inputs. Choose a new project folder.")
+
+    if "output" not in data:
+        data["output"] = dict(preset=settings.preset, crf=settings.crf,
+                              max_chars_per_line=settings.max_chars, max_lines=settings.max_lines,
+                              include_speakers=settings.diarize)
+        save_json(timeline, data)
+    if settings.semantic and "semantic" not in data:
+        stage(2, 0, "Checking semantic scores")
+        original = sha256(timeline)
+        if settings.scores:
+            scores = read_cache(settings.scores, data, sentences(data["words"]))
+            save_json(cache, scores)
+        else:
+            fraction = 0.
+
+            def scored(done, total):
+                nonlocal fraction
+                fraction = done / total
+                stage(2, fraction, f"Gemini Decision 2 · {done:,} / {total:,} sentences")
+
+            scores = score_transcript(raw, data, cache, api_key=api_key, progress=scored,
+                                      wait=lambda s: _wait(s, lambda msg: stage(2, fraction, msg)))
+        vad = json.loads((folder / "vad.json").read_text(encoding="utf-8"))
+        apply_scores(data, scores, settings.threshold, speech=vad["speech"])
+        if original != sha256(timeline):
+            raise ValueError("The timeline changed during scoring. Reopen it before applying scores.")
+        save_json(timeline, data)
+
+    stage(3, 0, "Preparing synchronized subtitles")
+    if any((folder / f"edited.{ext}").exists() for ext in ("mp4", "srt", "vtt")):
+        raise ValueError("An export already exists. Open the timeline to review it.")
+    export_timeline(timeline, data, folder / "edited.mp4", subtitles_only=not settings.render,
+                    **output_options(data),
+                    progress=lambda pct, text: stage(3, pct / 100, text))
+    marker.unlink()
+    progress(100, "Project ready")
+    return timeline
+
+
+def output_options(data: dict) -> dict:
+    """Keep the player's preview and subsequent exports on the project's settings."""
+    saved = data.get("output", {})
+    options = {k: saved[k] for k in ("max_chars_per_line", "max_lines", "include_speakers") if k in saved}
+    return dict(preset=saved.get("preset", "veryfast"), crf=saved.get("crf", 19), subtitle_settings=options)
