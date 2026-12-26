@@ -52,7 +52,17 @@ Double-click **Lecture Cut.cmd** to open `lecture_edit/timeline.json` paused if 
 4. **Tune the threshold.** A lower value removes more speech. The duration and cut list update from the probabilities in the timeline. Manual decisions survive threshold changes. **AI speech cuts** switches this layer off and on without losing those decisions. Timelines with silence cuts alone have no threshold control.
 5. **Save deliberately.** Ctrl+Z and Ctrl+Y undo and redo changes. **Save timeline** or Ctrl+S writes the current timeline. Closing with unsaved edits offers Save, Discard and Cancel. The player checks the original video checksum on open and refuses to overwrite a timeline changed by another program.
 
-Ctrl+F searches text, times, cut IDs and reasons. C toggles captions, M toggles mute, F toggles full screen and Ctrl+O opens another timeline.
+Ctrl+F searches text, times, cut IDs and reasons. C toggles captions, M toggles mute and F toggles full screen.
+
+### Reopen a saved timeline
+
+1. Press **Ctrl+O** or click **Open** in the player. Playback pauses and the file picker opens in the current timeline’s folder.
+2. Browse to the project folder and select `timeline.json` (for example, `lecture_edit/timeline.json`). The `raw.json` file contains the transcript alone. Use **New video** to process a new recording.
+3. If the current timeline has unsaved edits, choose **Save** to keep them before switching, **Discard** to switch without saving, or **Cancel** to stay in the current project.
+
+The edit opens paused at the beginning with the saved transcript, subtitle timings, cut decisions, AI speech cut settings and silence speed. Undo and redo history starts fresh. Reopening runs locally without reprocessing the video or calling Gemini.
+
+**If the player reports that the original video is missing or changed**, check the location recorded in `source.path` inside `timeline.json`. Relative paths start from the timeline’s folder. Restore the original recording there. The player checks its SHA-256 checksum, so a re-encoded copy or exported edit won’t work.
 
 ### Export from the player
 

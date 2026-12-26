@@ -24,7 +24,7 @@ Trim long pauses from recorded lectures, review each cut against the transcript,
 
 Gemini transcription sends audio to Google. **AI speech cuts** use Gemini Decision 2 to identify filler, retakes, troubleshooting, chatter and tangents. Requesting new suggestions sends transcript text to Google. Review [privacy and sharing](PRIVACY.md) before using either feature.
 
-Keep `timeline.json` and the original video to reopen your edit later.
+Keep `timeline.json` and the original video. To [reopen your edit](GUIDE.md#reopen-a-saved-timeline), press **Ctrl+O** in the player and select `timeline.json`.
 
 ## More help
 
