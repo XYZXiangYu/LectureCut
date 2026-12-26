@@ -67,8 +67,8 @@ def silence_controls():
     mode = combo("Remove", "Speed up")
     speed = number(4, 1, 32, .5, "×", 2)
     speed.setKeyboardTracking(False)
-    speed.setEnabled(False)
-    mode.currentIndexChanged.connect(lambda index: speed.setEnabled(index == 1))
+    speed.hide()
+    mode.currentIndexChanged.connect(lambda index: speed.setVisible(index == 1))
     return mode, speed
 
 
@@ -170,8 +170,9 @@ class NewVideoDialog(QDialog):
         self.vad = number(.45, .01, .99, .01, digits=2)
         cuts.addRow("Minimum silence", horizontal(self.silence, "Padding", self.padding, "Silero VAD", self.vad))
         self.semantic = combo("Gemini Decision 2", "Use saved scores", "Silence only")
+        self.semantic.setToolTip("Use transcript scores to skip filler, retakes, troubleshooting, chatter and tangents.")
         self.threshold = number(.95, 0, 1, .01, digits=3)
-        cuts.addRow("Semantic cuts", horizontal(self.semantic, "Confidence", self.threshold))
+        cuts.addRow("AI speech cuts", horizontal(self.semantic, "Confidence", self.threshold))
         self.scores = QLineEdit(placeholderText="Matching decisions.json")
         self.score_picker = horizontal(self.scores, button("Browse", lambda: self.pick_json(self.scores)))
         cuts.addRow("Score file", self.score_picker)

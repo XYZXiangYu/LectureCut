@@ -283,7 +283,8 @@ class Player(QMainWindow):
         self.silence_speed.valueChanged.connect(self.apply_silence)
         panel.addWidget(silence_line)
         self.semantic_line, row = box()
-        self.semantic = QCheckBox("Semantic cuts")
+        self.semantic = QCheckBox("AI speech cuts")
+        self.semantic.setToolTip("Use transcript scores to skip filler, retakes, troubleshooting, chatter and tangents.")
         self.semantic.clicked.connect(lambda on: self.change(enabled=on))
         row.addWidget(self.semantic)
         row.addSpacing(6)
@@ -331,7 +332,7 @@ class Player(QMainWindow):
         row.addWidget(label("Transcript", "title"))
         row.addStretch()
         self.filter = QComboBox()
-        self.filter.addItems(["Everything", "Silence cuts", "Semantic cuts", "Restored", "Needs review",
+        self.filter.addItems(["Everything", "Silence cuts", "AI speech cuts", "Restored", "Needs review",
                               "All active cuts", "All decisions"])
         self.filter.currentIndexChanged.connect(self.refilter)
         self.filter.setFocusPolicy(Qt.NoFocus)
@@ -448,7 +449,7 @@ class Player(QMainWindow):
         speed = self.clock.silence_speed
         with QSignalBlocker(self.silence_mode), QSignalBlocker(self.silence_speed):
             self.silence_mode.setCurrentIndex(int(bool(speed)))
-            self.silence_speed.setEnabled(bool(speed))
+            self.silence_speed.setVisible(bool(speed))
             if speed:
                 self.silence_speed.setValue(speed)
         self.semantic_line.setVisible(s.settings is not None)
@@ -462,7 +463,7 @@ class Player(QMainWindow):
         active = [c for c in self.ordered if c["enabled"]]
         self.hidden = {c["id"] for c in active if is_semantic(c)}
         self.silence_count.setText(f"●  {len(active)-len(self.hidden)} silence")
-        self.ai_count.setText(f"●  {len(self.hidden)} semantic")
+        self.ai_count.setText(f"●  {len(self.hidden)} AI speech cuts")
         self.stats.setText(f"{stamp(self.clock.original-self.clock.duration)} saved   ·   {len(active)} edits")
         self.undo.setEnabled(bool(s.undo_stack))
         self.redo.setEnabled(bool(s.redo_stack))

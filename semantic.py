@@ -140,6 +140,6 @@ def summary(data: dict) -> str:
     before = sum(k.length for k in timeline_segments(data, base))
     after = sum(k.length for k in timeline_segments(data))
     state = "on" if settings["enabled"] else "off"
-    return (f"Semantic cuts {state} at {settings['threshold']:g}. {active} active, "
+    return (f"AI speech cuts {state} at {settings['threshold']:g}. {active} active, "
             f"{review} for review, {len(settings['unavailable'])} without a frame. "
             f"Additional time removed: {float((before - after)/fps):.3f}s.")

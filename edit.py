@@ -67,7 +67,7 @@ def change_cuts(path: Path, data: dict, ids: list[str], enabled: bool | None) ->
         raise ValueError(f"Unknown cuts: {sorted(unknown)}")
     selected = [cut for cut in data["cuts"] if cut["id"] in requested]
     if enabled is None and not all(is_semantic(c) for c in selected):
-        raise ValueError("Only semantic cuts support automatic thresholds.")
+        raise ValueError("Only AI speech cuts support automatic thresholds.")
     for cut in selected:
         if is_semantic(cut):
             cut["manual_override"] = enabled
@@ -191,13 +191,13 @@ def build_parser() -> argparse.ArgumentParser:
         options = cmd.add_mutually_exclusive_group()
         options.add_argument("--threshold", type=float, help="Minimum P(cut), initially 0.85.")
         if cmd is semantic:
-            options.add_argument("--off", action="store_true", help="Disable all semantic cuts, retaining overrides.")
+            options.add_argument("--off", action="store_true", help="Disable all AI speech cuts, retaining overrides.")
     for name, help_text in (("list", "Show original cut times."), ("restore", "Disable selected cuts."),
-                            ("enable", "Reapply selected cuts."), ("auto", "Clear semantic overrides.")):
+                            ("enable", "Reapply selected cuts."), ("auto", "Clear manual overrides for AI speech cuts.")):
         cmd = commands.add_parser(name, help=help_text)
         cmd.add_argument("timeline", type=Path)
         if name == "list":
-            cmd.add_argument("--semantic", action="store_true", help="Only show semantic decisions.")
+            cmd.add_argument("--semantic", action="store_true", help="Only show AI speech cut decisions.")
             mode = cmd.add_mutually_exclusive_group()
             mode.add_argument("--active", action="store_true", help="Only show enabled cuts.")
             mode.add_argument("--review", action="store_true", help="Show uncertain timings over threshold.")
