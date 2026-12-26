@@ -6,6 +6,8 @@ Lecture Cut runs on your computer. The maintainer receives no telemetry, keys, r
 
 After setup, you can import a matching saved transcript and choose **Silence only** or **Use saved scores**. Detection, review, threshold changes, playback and export work locally. These actions require no Gemini key. Starting a new cloud job is a separate choice.
 
+The desktop player stores the full path of the last successfully opened timeline in your local user settings so it can reopen that project on startup. Opening another project replaces the stored path.
+
 Your project may contain the original path and checksum, full transcript (including deleted speech), speaker labels, timestamps, interaction IDs, model responses, scores, subtitles, a timeline and rendered video. The editor uses temporary audio files. Interrupted jobs may leave partial files. A separate local usage database holds request timing and quota counters. Protect these files and any backups or synced copies. Delete them locally when no longer needed. Removing a cut from playback does not erase the underlying content.
 
 ## Optional Google Gemini requests

@@ -5,6 +5,7 @@ from __future__ import annotations
 from bisect import bisect_right
 from dataclasses import dataclass
 from fractions import Fraction
+from itertools import groupby
 from pathlib import Path
 
 from media import save_json, sha256
@@ -18,6 +19,23 @@ class Skip:
     end: float
     position: float
     ids: tuple[str, ...]
+
+
+def merge_silence_rows(rows, speed):
+    """Group neighboring transcript rows without treating intervening audio as silence."""
+    for (silence, active), run in groupby(rows, lambda r: (r["silence"], r["active"])):
+        if not silence:
+            yield from run
+            continue
+        pauses = list(run)
+        if len(pauses) == 1:
+            yield pauses[0]
+            continue
+        seconds = sum(r["end"] - r["start"] for r in pauses)
+        action = (f"at {speed:g}×" if speed else "removed") if active else "restored"
+        yield dict(pauses[0], ids=tuple(r["id"] for r in pauses),
+                   end=pauses[-1]["end"], edited_end=pauses[-1]["edited_end"],
+                   label=f"{len(pauses)} pauses {action}   ·   {seconds:.1f}s")
 
 
 class PreviewMap:
@@ -74,9 +92,11 @@ class PreviewMap:
         i = max(0, bisect_right(self.media_starts, t + 1e-8) - 1)
         return self.outputs[i] + (t - self.media_starts[i]) / self.keeps[i].rate
 
-    def playback_rate(self, edited):
+    def playback_window(self, edited):
+        """Return the preview rate and its exclusive end on the edited clock."""
         i = max(0, bisect_right(self.outputs, edited + 1e-8) - 1)
-        return self.keeps[i].rate
+        end = self.outputs[i+1] if i+1 < len(self.outputs) else self.duration
+        return self.keeps[i].rate, end
 
     def edited_time(self, source: float) -> float:
         i = bisect_right(self.starts, source) - 1

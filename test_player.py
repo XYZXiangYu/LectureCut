@@ -32,6 +32,17 @@ def example():
 
 
 class PreviewTests(unittest.TestCase):
+    def test_preview_window_ends_before_speech(self):
+        # 1:07:39.80–1:07:40.48 at 25 fps, followed by "at" at 1:07:40.66.
+        data = dict(source=dict(fps="25", frames=102000), settings=dict(silence_speed=4),
+                    cuts=[dict(id="pause", start_frame=101495, end_frame=101512,
+                               reason="silence", enabled=True)])
+        clock = PreviewMap(data)
+        end = clock.edited_time(4060.48)
+        self.assertEqual(clock.playback_window(clock.edited_time(4059.8)), (4.25, end))
+        self.assertEqual(clock.playback_window(clock.edited_time(4060.66))[0], 1)
+        self.assertAlmostEqual(clock.source_time(end), 4060.48)
+
     def test_partial_semantic_overlap_and_media_clock(self):
         data = example()
         data["settings"] = dict(silence_speed=2.5)
@@ -202,9 +213,61 @@ class SessionTests(unittest.TestCase):
 @unittest.skipUnless(shutil.which("ffmpeg") and importlib.util.find_spec("PySide6")
                      and importlib.util.find_spec("mpv"), "Requires the optional player and FFmpeg")
 class DesktopTests(unittest.TestCase):
+    def test_startup_prefers_explicit_path_and_recovers_from_stale_projects(self):
+        from PySide6.QtCore import QSettings
+        import player
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(player, "QApplication") as app, \
+                patch.object(player, "Player") as window, patch.object(player, "NewVideoDialog") as dialog, \
+                patch.object(player, "QMessageBox") as messages:
+            root = Path(folder)
+            settings = QSettings(str(root / "test.ini"), QSettings.IniFormat)
+            last = root / "last.json"
+            last.touch()
+            settings.setValue("lastTimeline", str(last))
+            app.instance.return_value.exec.return_value = 0
+            with patch.object(player, "QSettings", return_value=settings):
+                player.main()
+                window.assert_called_once_with(last, preferences=settings)
+                other = root / "other.json"
+                player.main(other)
+                window.assert_called_with(other, preferences=settings)
+                dialog.assert_not_called()
+                window.side_effect = [ValueError("Original video missing"), window.return_value]
+                dialog.return_value.timeline = other
+                dialog.return_value.processed = False
+                player.main()
+                messages.warning.assert_called_once()
+                window.assert_called_with(other, preferences=settings)
+                last.unlink()
+                dialog.return_value.exec.return_value = 0
+                self.assertEqual(player.main(), 0)
+                self.assertEqual(dialog.call_count, 2)
+
+    def test_stalled_clock_cannot_extend_or_restart_speed_boost(self):
+        from unittest.mock import Mock
+        from player import Player
+
+        data = example()
+        data["settings"] = dict(silence_speed=4)
+        ui = Mock(clock=PreviewMap(data), original=False, running=True, position=1.,
+                  boost_window=None, applied_speed=1., _closed=False, _loading=None)
+        ui.speed.currentText.return_value = "1×"
+        ui.mpv.time_pos = None
+        ui.update_speed = lambda: Player.update_speed(ui)
+        with patch("player.time.monotonic", return_value=10.) as now:
+            ui.update_speed()
+            self.assertGreater(ui.mpv.speed, 1)
+            now.return_value = 10.4
+            Player.tick(ui)
+            self.assertEqual(ui.mpv.speed, 1)
+            ui.position += .01
+            ui.update_speed()
+            self.assertEqual(ui.mpv.speed, 1)
+
     def test_live_playback_and_edits(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-        from PySide6.QtCore import Qt
+        from PySide6.QtCore import QSettings, Qt
         from PySide6.QtTest import QTest
         from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
         from player import Player
@@ -221,7 +284,8 @@ class DesktopTests(unittest.TestCase):
             path = video.with_name("timeline.json")
             save_json(path, data)
             try:
-                ui = Player(path, mpv_options={"vo": "null", "ao": "null"})
+                prefs = QSettings(str(video.with_suffix(".ini")), QSettings.IniFormat)
+                ui = Player(path, mpv_options={"vo": "null", "ao": "null"}, preferences=prefs)
             except (OSError, ImportError) as exc:
                 self.skipTest(f"libmpv unavailable: {exc}")
 
@@ -235,6 +299,7 @@ class DesktopTests(unittest.TestCase):
 
             try:
                 ui.show()
+                self.assertEqual(prefs.value("lastTimeline"), str(path.resolve()))
                 ui.activateWindow()
                 wait_for(lambda: ui.mpv.duration == 8)
                 self.assertTrue(ui.silence_speed.isHidden())
@@ -335,6 +400,31 @@ class DesktopTests(unittest.TestCase):
                 ui.redo.click()
                 ui.save_btn.click()
                 self.assertIs(ReviewSession(path).cuts["sem_s0002"]["manual_override"], False)
+
+                # Two pauses with 0.3s of protected audio between them.
+                data["cuts"][0]["end_frame"] = 14
+                data["cuts"].append(dict(data["cuts"][0], id="cut_0002", start_frame=17, end_frame=20))
+                path = video.with_name("second.json")
+                save_json(path, data)
+                self.assertTrue(ui.open_project(path))
+                self.assertEqual(prefs.value("lastTimeline"), str(path.resolve()))
+                with patch.object(QMessageBox, "warning"):
+                    self.assertFalse(ui.open_project(video.with_name("missing.json")))
+                self.assertEqual(prefs.value("lastTimeline"), str(path.resolve()))
+                wait_for(lambda: len(ui.rows.rows) == 4)
+                ui.list.setCurrentIndex(ui.rows.index(1, 0))
+                self.assertEqual(ui.selected()["ids"], ("cut_0001", "cut_0002"))
+                self.assertIn("0.7s", ui.selected()["label"])
+                self.assertAlmostEqual(ui.selected()["edited_end"], 1.3)
+                ui.toggle_selected()
+                self.assertTrue(ui.selected()["restored"])
+                ui.undo.click()
+                ui.filter.setCurrentIndex(1)
+                self.assertEqual(ui.rows.rowCount(), 2)
+                ui.filter.setCurrentIndex(6)
+                self.assertEqual(ui.rows.rows[0]["ids"], ("cut_0001", "cut_0002"))
+                ui.search.setText("cut_0002")
+                self.assertEqual(ui.selected()["ids"], ("cut_0002",))
             finally:
                 ui.throttle.stop()
                 ui.session.saved = ui.session.snapshot()

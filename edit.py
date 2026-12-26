@@ -157,7 +157,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     play = commands.add_parser("play", help="Open the interactive desktop player without rendering.")
-    play.add_argument("timeline", type=Path, nargs="?", help="Defaults to lecture_edit/timeline.json.")
+    play.add_argument("timeline", type=Path, nargs="?", help="Reopens the last project by default.")
     analysis = commands.add_parser("analyze", help="Build a reversible timeline from a saved transcript.")
     analysis.add_argument("video", type=Path)
     analysis.add_argument("--from-json", type=Path, required=True)

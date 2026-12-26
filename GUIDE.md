@@ -36,7 +36,9 @@ Open **Lecture Cut.cmd** and click **New video** or press **Ctrl+N**. You can al
 3. In **Output**, set subtitle line length and line count, H.264 preset and CRF quality. Leave **Render edited.mp4** checked to create the video immediately. Turning it off still creates the timeline and synchronized subtitles.
 4. Click **Start processing**. The bar shows the current operation, overall progress and elapsed time. The completed timeline opens paused. **Open folder** reveals `timeline.json`, `raw.json`, local caches, `edited.srt`, `edited.vtt` and the optional `edited.mp4`. Later GUI exports reuse the project's encoding and subtitle settings.
 
-Change **Silences** in the player to try different speeds without rerunning Gemini. Restore a specific pause to keep it at normal speed. AI speech cuts still remove selected speech. Save the timeline and export again to update the files. The CLI equivalent is `edit.py analyze --silence-speed 4`. Export rounds each accelerated pause to the nearest frame, keeping at least one frame. Background sounds in those pauses rise in pitch.
+Change **Silences** in the player to try different speeds without rerunning Gemini. Restore a specific pause to keep it at normal speed. AI speech cuts still remove selected speech. The CLI equivalent is `edit.py analyze --silence-speed 4`.
+
+**Preview timing.** The player ends each speed boost slightly early to keep buffered audio from speeding up the next words. A very short pause may play at normal speed in preview. Export uses the timeline boundaries and rounds each accelerated pause to the nearest frame, keeping at least one frame. Background sounds in those pauses rise in pitch.
 
 **Cloud and offline processing.** The dialog shows what will go to Gemini before each run. Cloud transcription sends aligned 16 kHz mono FLAC audio and optional language and speaker settings. Decision scoring sends transcript text. For an offline run, select **Use saved transcript** and either **Use saved scores** or **Silence only**. The saved files must match the recording. Keep these project files private.
 
@@ -44,13 +46,17 @@ Change **Silences** in the player to try different speeds without rerunning Gemi
 
 ## Preview, restore and export in Lecture Cut
 
-Double-click **Lecture Cut.cmd** to open `lecture_edit/timeline.json` paused if present. You can also drag another timeline JSON onto the launcher.
+Double-click **Lecture Cut.cmd** to reopen the last project paused at the beginning. Lecture Cut remembers the timeline path locally for your user account. Save with **Ctrl+S** to keep changes between sessions. Drag a different timeline JSON onto the launcher to open it instead.
+
+On first launch, Lecture Cut tries `lecture_edit/timeline.json`. If no timeline is available or the last project cannot be reopened, use **Open timeline** in the startup dialog to locate a project or start a new video.
 
 1. **Play the edit.** Press Space to start. Amber marks show silence cuts and purple marks show AI speech cuts. Use **Original** to compare at the same point in the lecture. Click the time bar to seek, or use the arrow keys to move five seconds.
 2. **Review the transcript.** Each row shows edited time on the left and original time on the right. For removed passages, the left time is the jump point. Select a row for precise times or search either clock. Click a subtitle to seek. Amber blocks mark removed silence. Purple blocks show the removed words, reason and duration. Select a block and choose **Play edit** or **Play original** to compare the join with the full passage, including 1.1 seconds of context on either side. Double-clicking a block plays the original excerpt. Playback returns to your previous position when the excerpt ends or you press Esc.
 3. **Restore a mistake.** Press **R** after a jump to restore and replay the whole skipped interval, including adjoining or overlapping cuts. To restore just one decision, select it and click **Restore**. The **Everything** menu filters the transcript by cut type, restored material or items needing review. **Cut sentence** applies to the whole scored sentence, which may span several subtitles. **Use threshold** clears a manual decision about a sentence.
 4. **Tune the threshold.** A lower value removes more speech. The duration and cut list update from the probabilities in the timeline. Manual decisions survive threshold changes. **AI speech cuts** switches this layer off and on without losing those decisions. Timelines with silence cuts alone have no threshold control.
 5. **Save deliberately.** Ctrl+Z and Ctrl+Y undo and redo changes. **Save timeline** or Ctrl+S writes the current timeline. Closing with unsaved edits offers Save, Discard and Cancel. The player checks the original video checksum on open and refuses to overwrite a timeline changed by another program.
+
+**Grouped pauses.** In **Everything** and **All decisions**, consecutive silence rows with the same status appear as one block when the search box is empty. For example, a 0.7-second pause and a 1.8-second pause show as 2.5 seconds even if they span a longer passage. The player and exporter still treat each pause separately, preserving speech between them. **Restore** and undo apply to the whole block. To edit a single pause, choose **Silence cuts** or **Restored**, or search for its cut ID.
 
 Ctrl+F searches text, times, cut IDs and reasons. C toggles captions, M toggles mute and F toggles full screen.
 
@@ -69,6 +75,8 @@ The edit opens paused at the beginning with the saved transcript, subtitle timin
 Click **Export** or press **Ctrl+E** and choose an MP4 name. The player writes a video and matching **SRT** and **VTT** subtitle files in the chosen folder. It asks before replacing existing files. Export always uses the edited timeline, including unsaved changes, even when previewing the original. It leaves the saved timeline untouched.
 
 You can keep reviewing while FFmpeg renders. Further changes apply to the next export. The progress bar tracks audio preparation, encoded frames and timing verification. **Cancel** discards unfinished work. **Open folder** reveals the completed files.
+
+Export uses the current silence mode and speed, AI speech cut settings and manual decisions, along with the project's encoding and subtitle settings. The preview speed menu, mute, volume and caption visibility have no effect on the files. For example, choosing **Speed up** at **4×** and watching at **1.5×** exports speech at normal speed and pauses at approximately **4×**.
 
 The player previews the original media through an in-memory libmpv edit list. It makes no API calls and writes no preview video. Captions follow the original word times and hide skipped speech. Export rebuilds subtitle cues on the edited clock and applies short audio fades at joins. To render a saved timeline from the CLI, run `python edit.py render lecture_edit\timeline.json`.
 

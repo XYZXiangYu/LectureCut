@@ -15,7 +15,8 @@ Trim long pauses from recorded lectures, review each cut against the transcript,
 3. Choose a transcript option from the table below.
 4. In **Cuts**, choose **Remove** or **Speed up** for pauses. Leave **AI speech cuts** on **Silence only** to keep all spoken passages.
 5. In **Output**, uncheck **Render edited.mp4** to review before rendering. Click **Start processing**.
-6. Press **Space** to play. If a cut skips something important, press **R** right after the jump to restore it. Save with **Ctrl+S** and export with **Ctrl+E**.
+6. Press **Space** to play. If a cut skips something important, press **R** right after the jump to restore it. Consecutive pauses appear together in the transcript. Choose **Silence cuts** to review them individually.
+7. Press **Ctrl+S** to save the project. Press **Ctrl+E** to [export the current edit](GUIDE.md#export-from-the-player) as MP4, SRT and VTT. Export includes unsaved edits and leaves the saved project unchanged.
 
 | If you have… | Choose in **Transcript** |
 | --- | --- |
@@ -24,7 +25,7 @@ Trim long pauses from recorded lectures, review each cut against the transcript,
 
 Gemini transcription sends audio to Google. **AI speech cuts** use Gemini Decision 2 to identify filler, retakes, troubleshooting, chatter and tangents. Requesting new suggestions sends transcript text to Google. Review [privacy and sharing](PRIVACY.md) before using either feature.
 
-Keep `timeline.json` and the original video. To [reopen your edit](GUIDE.md#reopen-a-saved-timeline), press **Ctrl+O** in the player and select `timeline.json`.
+Keep `timeline.json` and the original video. LectureCut reopens the last project on startup. To [open another edit](GUIDE.md#reopen-a-saved-timeline), press **Ctrl+O** and select its `timeline.json`.
 
 ## More help
 

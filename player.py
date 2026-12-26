@@ -12,7 +12,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QSignalBlocker, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QSettings, QSignalBlocker, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox,
@@ -27,7 +27,7 @@ from pipeline import output_options
 from player_widgets import (
     AMBER, MINT, SOFT, STYLE, VIOLET, RowPainter, Rows, Ruler, button, icon, stamp, time_range,
 )
-from preview import ReviewSession
+from preview import ReviewSession, merge_silence_rows
 from render import export_paths, export_timeline
 from semantic import is_semantic
 from subtitle_builder import WordTiming, group_words_into_cues
@@ -36,6 +36,7 @@ from subtitle_builder import WordTiming, group_words_into_cues
 @dataclass(frozen=True)
 class Audition:
     key: str
+    ids: tuple[str, ...]
     stop: float
     return_source: float
     return_original: bool
@@ -114,7 +115,7 @@ def backend(window_id, options):
     locale.setlocale(locale.LC_NUMERIC, "C")
     return mpv.MPV(wid=str(int(window_id)), config=False, load_scripts=False, osc=False,
                    input_default_bindings=False, input_vo_keyboard=False, sub_auto="no", sid="no",
-                   audio_file_auto="no", keep_open=True, pause=True,
+                   audio_file_auto="no", keep_open=True, pause=True, audio_buffer=.04,
                    # Independent seeks can jump to the NEXT keyframe on fragmented MP4s.
                    demuxer_lavf_o="seek_streams_individually=0",
                    osd_align_x="center", osd_align_y="bottom", osd_font_size=32,
@@ -123,8 +124,9 @@ def backend(window_id, options):
 
 
 class Player(QMainWindow):
-    def __init__(self, path: Path, *, mpv_options=None):
+    def __init__(self, path: Path, *, mpv_options=None, preferences=None):
         super().__init__()
+        self.preferences = preferences
         self.session = ReviewSession(path)
         self.setWindowIcon(icon("logo", MINT))
         self.setMinimumSize(980, 640)
@@ -147,7 +149,7 @@ class Player(QMainWindow):
         self.throttle.timeout.connect(self.apply_threshold)
         self.mpv = backend(self.surface.winId(), mpv_options or {})
         self.mpv.volume = self.volume.value()
-        self.timer = QTimer(self, interval=40)
+        self.timer = QTimer(self, interval=16, timerType=Qt.PreciseTimer)
         self.timer.timeout.connect(self.tick)
         self.start_session()
         self.timer.start()
@@ -256,6 +258,7 @@ class Player(QMainWindow):
         self.speed.setToolTip("Playback speed")
         self.speed.currentTextChanged.connect(self.update_speed)
         self.applied_speed = None
+        self.boost_window = None
         row.addWidget(self.speed)
         self.sound = button("", self.toggle_mute, "volume", "Mute   M", "flat")
         row.addWidget(self.sound)
@@ -426,6 +429,9 @@ class Player(QMainWindow):
         self._prepare_text()
         self.sync_edit()
         self.load(0, False, False)
+        if self.preferences is not None:
+            self.preferences.setValue("lastTimeline", str(self.session.path))
+            self.preferences.sync()
 
     def _prepare_text(self):
         self.subs = []
@@ -517,7 +523,7 @@ class Player(QMainWindow):
             edited_start = self.clock.edited_time(start)
             if query and query not in f"{text} {label} {key} {stamp(edited_start)} {stamp(start)}".casefold():
                 return
-            rows.append(dict(id=key, uid=(key, index), start=start, end=end, text=text, label=label,
+            rows.append(dict(id=key, ids=(key,), uid=(key, index), start=start, end=end, text=text, label=label,
                              edited_start=edited_start, edited_end=self.clock.edited_time(end),
                              active=active, silence=silence, restored=restored, review=review))
 
@@ -563,6 +569,8 @@ class Player(QMainWindow):
                    restored=restored, review=review)
 
         rows.sort(key=lambda r: r["start"])
+        if mode in (0, 6) and not query:  # Everything and All decisions retain speech boundaries.
+            rows = list(merge_silence_rows(rows, self.clock.silence_speed))
         self.shown_starts = [r["start"] for r in rows]
         self.rows.replace(rows)
         self.empty.setVisible(not rows)
@@ -585,7 +593,7 @@ class Player(QMainWindow):
     def actions(self, *_):
         row = self.selected()
         c = self.session.cuts.get(row["id"]) if row else None
-        here = self.audition and row and self.audition.key == row["id"]
+        here = self.audition and row and self.audition.ids == row["ids"]
         for b, original, caption in [(self.preview_btn, True, "Play original"), (self.edit_btn, False, "Play edit")]:
             stopping = here and self.original == original
             b.setEnabled(bool(row))
@@ -605,7 +613,7 @@ class Player(QMainWindow):
             return
         self.edited_range.setText(time_range(row["edited_start"], row["edited_end"]))
         self.original_range.setText(time_range(row["start"], row["end"]))
-        detail = row["id"]
+        detail = row["id"] if len(row["ids"]) == 1 else row["label"]
         if c and is_semantic(c):
             detail += f"   ·   {c['probability']:.1%}"
             if row["review"]:
@@ -614,7 +622,8 @@ class Player(QMainWindow):
             version = "original" if self.original else "edited"
             detail = f"Playing {version} excerpt   ·   Esc to return"
         self.info.setText(detail)
-        self.info.setToolTip(self.lines[row["id"]][0] if c and is_semantic(c) else row["label"])
+        tooltip = self.lines[row["id"]][0] if c and is_semantic(c) else row["label"]
+        self.info.setToolTip(", ".join(row["ids"]) if len(row["ids"]) > 1 else tooltip)
 
     def clicked_row(self, index):
         self.setFocus()
@@ -634,6 +643,8 @@ class Player(QMainWindow):
 
     def set_running(self, on):
         self.running = on
+        self.boost_window = None
+        self.update_speed()
         self.mpv.pause = not on
         self.play_btn.setIcon(icon("pause" if on else "play", "#10322d"))
 
@@ -654,7 +665,6 @@ class Player(QMainWindow):
         self.mpv.pause = True
         start = self.position if original else self.clock.media_time(self.position)
         self.mpv.loadfile(media, start=f"{start:.6f}")
-        self.update_speed()
         self.caption = None
         self.set_running(playing)
         self.refresh_position()
@@ -689,6 +699,7 @@ class Player(QMainWindow):
         self._loading = time.monotonic()
         target = self.position if self.original else self.clock.media_time(self.position)
         self.mpv.seek(target, "absolute", "exact")
+        self.boost_window = None
         self.update_speed()
         self.refresh_position()
 
@@ -698,14 +709,14 @@ class Player(QMainWindow):
         if not row:
             return
         prior = self.audition
-        if prior and prior.key == row["id"] and self.original == original:
+        if prior and prior.ids == row["ids"] and self.original == original:
             self.finish_preview()
             return
         start, end = row["start"], row["end"]
         if not original:
             start, end = self.clock.edited_time(start), self.clock.edited_time(end)
         # A/B switching must always return to the same point in the lecture.
-        trial = Audition(row["id"], end + 1.1,
+        trial = Audition(row["id"], row["ids"], end + 1.1,
                          prior.return_source if prior else self.source_position(),
                          prior.return_original if prior else self.original,
                          prior.return_running if prior else self.running)
@@ -731,7 +742,7 @@ class Player(QMainWindow):
             key = self.audition.key
             cut = self.session.cuts.get(key)
             if cut and cut["enabled"]:
-                self.change([key], False, replay=cut["start_frame"]/self.frame_rate)
+                self.change(self.audition.ids, False, replay=cut["start_frame"]/self.frame_rate)
         elif self.last_jump:
             self.change(self.last_jump.ids, False, replay=self.last_jump.start)
 
@@ -739,7 +750,7 @@ class Player(QMainWindow):
         row = self.selected()
         if row and row["id"] in self.session.cuts:
             cut = self.session.cuts[row["id"]]
-            self.change([cut["id"]], not cut["enabled"], replay=cut["start_frame"]/self.frame_rate)
+            self.change(row["ids"], not cut["enabled"], replay=cut["start_frame"]/self.frame_rate)
 
     def auto_selected(self):
         row = self.selected()
@@ -750,8 +761,23 @@ class Player(QMainWindow):
         self.change(silence_speed=self.silence_speed.value() if self.silence_mode.currentIndex() else 0)
 
     def update_speed(self):
-        rate = 1 if self.original else self.clock.playback_rate(self.position)
-        speed = float(self.speed.currentText()[:-1]) * rate
+        base = float(self.speed.currentText()[:-1])
+        rate, end = (1, None) if self.original else self.clock.playback_window(self.position)
+        if rate > 1:
+            # mpv's video clock can stall while queued audio changes speed.
+            # Bound the boost by elapsed time too, and never restart it in
+            # this pause after releasing it. Reserve a buffer and one tick.
+            now = time.monotonic()
+            remaining = (end - self.position) / base - .056
+            if self.boost_window != (end, base):
+                self.boost_window = (end, base)
+                self.boost_deadline = now + remaining
+            if remaining <= 0 or (self.running and now >= self.boost_deadline):
+                rate = 1
+                self.boost_deadline = min(now, self.boost_deadline)
+        else:
+            self.boost_window = None
+        speed = base * rate
         if self.applied_speed != speed:
             self.mpv.speed = speed
             self.applied_speed = speed
@@ -789,6 +815,8 @@ class Player(QMainWindow):
     def tick(self):
         if self._closed:
             return
+        if self.running and self.boost_window and time.monotonic() >= self.boost_deadline:
+            self.update_speed()
         now = self.mpv.time_pos
         if now is not None and not self.original:
             now = self.clock.from_media(now)
@@ -1042,21 +1070,32 @@ class Player(QMainWindow):
 def main(path: Path | None = None) -> int:
     app = QApplication.instance() or QApplication([sys.argv[0]])
     app.setApplicationName("Lecture Cut")
+    preferences = QSettings("LectureCut", "LectureCut")
     processed = False
+    automatic = path is None
     if path is None:
-        default = Path(__file__).parent / "lecture_edit" / "timeline.json"
-        path = default if default.is_file() else None
-    if path is None or path.suffix.casefold() != ".json":
-        dialog = NewVideoDialog(video=path)
-        if not dialog.exec():
-            return 0
-        path = dialog.timeline
-        processed = dialog.processed
-    try:
-        player = Player(path)
-    except (OSError, ImportError, KeyError, TypeError, ValueError, RuntimeError) as exc:
-        QMessageBox.critical(None, "Could not open Lecture Cut", str(exc))
-        return 1
+        last = preferences.value("lastTimeline", "", type=str)
+        candidate = Path(last) if last else Path(__file__).parent / "lecture_edit" / "timeline.json"
+        if candidate.is_file():
+            path = candidate
+    while True:
+        if path is None or path.suffix.casefold() != ".json":
+            automatic = False
+            dialog = NewVideoDialog(video=path)
+            if not dialog.exec():
+                return 0
+            path = dialog.timeline
+            processed = dialog.processed
+        try:
+            player = Player(path, preferences=preferences)
+            break
+        except (OSError, ImportError, KeyError, TypeError, ValueError, RuntimeError) as exc:
+            if automatic and not isinstance(exc, (ImportError, RuntimeError)):
+                QMessageBox.warning(None, "Could not reopen timeline", f"{path}\n{exc}")
+                path = None
+                continue
+            QMessageBox.critical(None, "Could not open Lecture Cut", str(exc))
+            return 1
     player.show()
     if processed:
         player.show_results(path.parent)
