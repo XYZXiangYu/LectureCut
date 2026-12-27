@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import shutil
 import tempfile
 import time
@@ -21,6 +22,7 @@ from gemini_keys import configured_key
 from media import decode_pcm, run_ffmpeg, save_json, sha256, video_info
 from render import RATE, export_timeline
 from semantic import apply_scores
+from subtitle_builder import cues_to_srt, cues_to_vtt, extract_words, group_words_into_cues, transcript_text
 from timeline import load_timeline
 
 
@@ -39,14 +41,19 @@ class VideoSettings:
     semantic: bool = True
     scores: Path | None = None
     threshold: float = .95
-    render: bool = True
+    render: bool = False
     preset: str = "veryfast"
     crf: int = 19
     max_chars: int = 42
     max_lines: int = 2
     silence_speed: float = 0
+    transcript_only: bool = False
+    upgrade: bool = False
+    move_video: bool = True
 
     def validate(self):
+        if self.upgrade and (self.transcript_only or self.raw != self.folder / "raw.json"):
+            raise ValueError("Creating an edit requires the project's original raw.json.")
         for path in (self.video, self.raw, self.scores):
             if path is not None and not path.is_file():
                 raise ValueError(f"File not found: {path}")
@@ -62,7 +69,7 @@ class VideoSettings:
 
 
 def suggested_folder(video: Path) -> Path:
-    base = video.parent / f"{video.stem} - edit"
+    base = video.parent / f"{video.stem}_LectureCut"
     folder = base
     n = 2
     while folder.exists():
@@ -78,15 +85,22 @@ def _begin(settings, info):
     signature = dict(settings=json.loads(json.dumps(asdict(settings), default=str)),
                      source=info["sha256"], raw=sha256(settings.raw) if settings.raw else None,
                      scores=sha256(settings.scores) if settings.scores else None)
-    if not settings.silence_speed:  # Match unfinished projects created before speed controls.
-        signature["settings"].pop("silence_speed")
+    # Moving the video is a final filing choice, independent of cached processing.
+    signature["settings"].pop("move_video")
+    for key in ("silence_speed", "transcript_only", "upgrade"):
+        if not signature["settings"][key]:
+            signature["settings"].pop(key)
     folder.mkdir(parents=True, exist_ok=True)
     if marker.is_file():
         if json.loads(marker.read_text(encoding="utf-8")) != signature:
             raise ValueError("This unfinished project has different settings or inputs. Choose an empty folder.")
-    elif any(folder.iterdir()):
+    elif any(folder.iterdir()) and not settings.upgrade:
         raise ValueError("Choose a new or empty project folder to keep existing files safe.")
     else:
+        if settings.upgrade and any((folder / name).exists() for name in
+                                    ("timeline.json", "decisions.json", "vad.json", "edited.mp4",
+                                     "edited.srt", "edited.vtt")):
+            raise ValueError("This folder already contains an edit. Open its timeline instead.")
         with marker.open("x", encoding="utf-8") as f:
             json.dump(signature, f)
     return marker
@@ -195,20 +209,129 @@ def _transcribe(settings, info, raw, report, api_key):
     checkpoint.unlink(missing_ok=True)
 
 
-def process_video(settings: VideoSettings, progress, *, api_key=None) -> Path:
+def _finish_transcript(settings, info, raw):
+    folder = settings.folder
+    words = extract_words(json.loads(raw.read_text(encoding="utf-8-sig")))
+    if not words:
+        raise ValueError("Transcript has no timed words.")
+    duration = info["frames"] / float(Fraction(info["fps"]))
+    offset = settings.offset_ms / 1000
+    for word in words:
+        if not -.5 <= word.start + offset <= word.end + offset <= duration + .5:
+            raise ValueError("Word outside recording. Check the source and time correction.")
+        word.start = min(duration - .001, max(0., word.start + offset))
+        word.end = min(duration, max(word.start + .001, word.end + offset))
+    source = settings.video.resolve()
+    try:
+        info["path"] = Path(os.path.relpath(source, folder)).as_posix()
+    except ValueError:
+        info["path"] = str(source)
+    layout = dict(max_chars_per_line=settings.max_chars, max_lines=settings.max_lines,
+                  include_speakers=settings.diarize or any(w.speaker for w in words))
+    cues = group_words_into_cues(words, media_duration=duration, **layout)
+    data = dict(version=1, stage="transcript", source=info, transcript_sha256=sha256(raw),
+                settings=dict(offset_ms=settings.offset_ms), cuts=[], words=[asdict(w) for w in words],
+                output=layout)
+    text = transcript_text(data["words"], layout["include_speakers"])
+    for ext, content in (("txt", text + "\n"), ("srt", cues_to_srt(cues)), ("vtt", cues_to_vtt(cues))):
+        (folder / f"transcript.{ext}").write_text(content, encoding="utf-8")
+    project = folder / "project.json"
+    save_json(project, data)
+    return project
+
+
+def _check_upgrade(settings, info):
+    project = load_timeline(settings.folder / "project.json")
+    if project.get("stage") != "transcript" or sha256(settings.raw) != project["transcript_sha256"]:
+        raise ValueError("The original transcript has changed. Reopen the matching project.")
+    source = project["source"]
+    if source["video_stream"] is None:
+        def duration(s):
+            return s["frames"] / float(Fraction(s["fps"]))
+        if abs(duration(source) - duration(info)) > 1:
+            raise ValueError("Select the matching video. Durations differ by more than one second.")
+    elif source["sha256"] != info["sha256"]:
+        raise ValueError("The recording has changed since transcription.")
+    return project
+
+
+def _copy_video(src, dst):
+    shutil.copyfileobj(src, dst, length=1024 * 1024)
+    dst.flush()
+    os.fsync(dst.fileno())
+
+
+def _move_video(source, path):
+    """Keep the original accessible until its new location is committed."""
+    data = load_timeline(path)
+    folder = path.parent.resolve()
+    if source.parent == folder or data["source"]["video_stream"] is None:
+        return
+    target = folder / source.name
+    n = 1
+    while target.name.casefold() == "edited.mp4" or os.path.lexists(target):
+        extra = "" if n == 1 else f" {n}"
+        target = folder / f"{source.stem} (original{extra}){source.suffix}"
+        n += 1
+    initial = source.stat()
+    with ExitStack() as rollback:
+        try:
+            # A same-volume hard link avoids copying multi-gigabyte recordings.
+            os.link(source, target)
+        except FileExistsError:
+            raise
+        except OSError:
+            # Different drives and filesystems without hard links.
+            with source.open("rb") as src, target.open("xb") as dst:
+                rollback.callback(target.unlink)
+                _copy_video(src, dst)
+            shutil.copystat(source, target)
+        else:
+            rollback.callback(target.unlink)
+        if sha256(target) != data["source"]["sha256"]:
+            raise ValueError("The video changed or the copy could not be verified.")
+        current = source.stat()
+        if not os.path.samestat(initial, current) or initial.st_mtime_ns != current.st_mtime_ns:
+            raise ValueError("The original video changed while filing the project.")
+        data["source"]["path"] = target.name
+        save_json(path, data)
+        rollback.pop_all()
+    source.unlink()
+
+
+def _finish_project(settings, path, marker, progress, warning, *, move=True):
+    marker.unlink()
+    if move and settings.move_video:
+        try:
+            _move_video(settings.video.resolve(), path)
+        except (OSError, ValueError) as exc:
+            # The project is complete. A locked source must not trigger a retry
+            # of transcription or leave the user with a broken video path.
+            message = f"Project saved, but moving the original video did not finish. Check both locations.\n{exc}"
+            if warning:
+                warning(message)
+            else:
+                print(message)
+    progress(100, "Transcript ready" if settings.transcript_only else "Project ready")
+    return path
+
+
+def process_video(settings: VideoSettings, progress, *, api_key=None, warning=None) -> Path:
     """Run on a worker. Progress reports (percent, stage) and may raise InterruptedError."""
-    progress(0, "Checking video and settings")
+    progress(0, "Checking recording and settings")
     settings.validate()
     folder = settings.folder
     raw = folder / "raw.json"
     timeline = folder / "timeline.json"
     cache = folder / "decisions.json"
-    info = video_info(settings.video.resolve())
-    if not api_key and (settings.raw is None or (settings.semantic and not settings.scores)):
+    info = video_info(settings.video.resolve(), allow_audio=settings.transcript_only)
+    project = _check_upgrade(settings, info) if settings.upgrade else None
+    needs_scores = not settings.transcript_only and settings.semantic and not settings.scores
+    if not api_key and (settings.raw is None or needs_scores):
         api_key = configured_key()[0]
     if not api_key and (
             (not settings.raw and not raw.exists()) or
-            (settings.semantic and not settings.scores and not cache.exists())):
+            (needs_scores and not cache.exists())):
         raise ValueError("Add a Gemini API key or select saved inputs for offline processing.")
     marker = _begin(settings, info)
 
@@ -226,6 +349,8 @@ def process_video(settings: VideoSettings, progress, *, api_key=None) -> Path:
     if settings.raw:
         if not raw.exists() or sha256(raw) != sha256(settings.raw):
             shutil.copyfile(settings.raw, raw)
+    elif not raw.exists() and settings.transcript_only:
+        _transcribe(settings, info, raw, lambda p, msg: progress(1 + int(90*p), msg), api_key)
     elif not raw.exists():
         def detect(track):
             return edit.speech_intervals(settings.video.resolve(), info, folder / "vad.json",
@@ -236,6 +361,11 @@ def process_video(settings: VideoSettings, progress, *, api_key=None) -> Path:
 
         _, speech = _overlap(detect, transcribe, "Silero speech detection",
                              lambda pct, msg: stage(1, pct / 100, msg))
+
+    if settings.transcript_only:
+        progress(94, "Writing full text and synchronized subtitles")
+        path = _finish_transcript(settings, info, raw)
+        return _finish_project(settings, path, marker, progress, warning)
 
     stage(1, 1 if speech is not None else 0,
           "Aligning transcript" if speech is not None else "Detecting speech with Silero")
@@ -253,13 +383,17 @@ def process_video(settings: VideoSettings, progress, *, api_key=None) -> Path:
     if "output" not in data:
         data["output"] = dict(preset=settings.preset, crf=settings.crf,
                               max_chars_per_line=settings.max_chars, max_lines=settings.max_lines,
-                              include_speakers=settings.diarize)
+                              include_speakers=project["output"]["include_speakers"] if project else settings.diarize)
         save_json(timeline, data)
     with ExitStack() as stack:
         _score_and_export(settings, data, stage, api_key, stack)
-    marker.unlink()
-    progress(100, "Project ready")
-    return timeline
+    if settings.upgrade:
+        project["stage"] = "edited"
+        save_json(folder / "project.json", project)
+    # An existing video transcript may already be open in the player. Preserve
+    # its original filing choice. Only a newly linked video needs moving.
+    return _finish_project(settings, timeline, marker, progress, warning,
+                           move=not project or project["source"]["video_stream"] is None)
 
 
 def _score_and_export(settings, data, stage, api_key, stack):

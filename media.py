@@ -41,14 +41,21 @@ def probe(path: Path) -> dict:
     return json.loads(result.stdout)
 
 
-def video_info(path: Path) -> dict:
+def video_info(path: Path, *, allow_audio=False) -> dict:
     info = probe(path)
     video = next((s for s in info["streams"] if s["codec_type"] == "video"
                   and not s["disposition"].get("attached_pic")), None)
     audio = next((s for s in info["streams"] if s["codec_type"] == "audio"), None)
-    if not video or not audio:
+    if not audio or (not video and not allow_audio):
         raise ValueError("Editing needs a video with an audio stream.")
     fmt = info["format"]
+    if not video:
+        duration = float(fmt.get("duration", audio.get("duration", 0)))
+        if not math.isfinite(duration) or duration <= 0:
+            raise ValueError("Invalid audio duration.")
+        # A virtual clock lets audio projects share the player's time mapping.
+        return dict(sha256=sha256(path), fps="100", frames=math.ceil(duration * 100),
+                    video_stream=None, audio_stream=audio["index"], channels=min(2, audio["channels"]))
     # FFmpeg subtracts the container start time unless -copyts is used.
     origin = float(fmt.get("start_time", 0))
     ends = [float(s.get("start_time", origin)) - origin + float(s["duration"])

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import locale
 import os
 import sys
@@ -17,12 +18,12 @@ from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox,
     QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListView, QMainWindow, QMessageBox,
-    QProgressBar, QPushButton, QSizePolicy, QSlider, QSplitter, QVBoxLayout, QWidget,
+    QDialog, QLayout, QPlainTextEdit, QProgressBar, QPushButton, QSizePolicy, QSlider, QSplitter, QVBoxLayout, QWidget,
 )
 
 from decisions import sentences
 from key_dialog import manage_key
-from new_video import NewVideoDialog, silence_controls
+from new_video import AdvancedExportSettings, NewVideoDialog, ProjectDialog, silence_controls
 from pipeline import output_options
 from player_widgets import (
     AMBER, MINT, SOFT, STYLE, VIOLET, RowPainter, Rows, Ruler, button, icon, stamp, time_range,
@@ -30,7 +31,7 @@ from player_widgets import (
 from preview import ReviewSession, merge_silence_rows
 from render import export_paths, export_timeline
 from semantic import is_semantic
-from subtitle_builder import WordTiming, group_words_into_cues
+from subtitle_builder import WordTiming, group_words_into_cues, transcript_text
 
 
 @dataclass(frozen=True)
@@ -43,13 +44,59 @@ class Audition:
     return_running: bool
 
 
+class ExportDialog(QDialog):
+    def __init__(self, parent, suggested, options):
+        super().__init__(parent)
+        self.setWindowTitle("Export · Lecture Cut")
+        self.setStyleSheet(STYLE + """
+            QDialog {background:#101318;}
+            QSpinBox {background:#12171f; border:1px solid #343d4b; padding:6px; border-radius:7px;}
+        """)
+        self.folder = suggested.parent
+        layout = QVBoxLayout(self)
+        layout.setSizeConstraint(QLayout.SetFixedSize)
+        layout.setContentsMargins(22, 18, 22, 18)
+        layout.setSpacing(12)
+        layout.addWidget(label("Export current edit", "brand"))
+        layout.addWidget(label("MP4 video and matching SRT and VTT subtitles", "sub"))
+        row = QHBoxLayout()
+        self.destination = QLineEdit(str(suggested))
+        self.destination.setMinimumWidth(440)
+        self.destination.setAccessibleName("MP4 destination")
+        row.addWidget(self.destination, 1)
+        row.addWidget(button("Browse", self.browse, "open"))
+        layout.addLayout(row)
+        self.advanced = AdvancedExportSettings(options["preset"], options["crf"])
+        layout.addWidget(self.advanced)
+        footer = QHBoxLayout()
+        footer.addStretch()
+        footer.addWidget(button("Cancel", self.reject))
+        start = button("Export", self.accept, "export", style="primary", color="#10322d")
+        start.setDefault(True)
+        self.destination.textChanged.connect(lambda text: start.setEnabled(bool(text.strip())))
+        footer.addWidget(start)
+        layout.addLayout(footer)
+        self.destination.setSelection(len(str(suggested)) - len(suggested.name), len(suggested.stem))
+
+    def browse(self):
+        file, _ = QFileDialog.getSaveFileName(self, "Export current edit", str(self.target()),
+                                               "MP4 video (*.mp4)", options=QFileDialog.DontConfirmOverwrite)
+        if file:
+            self.destination.setText(file)
+
+    def target(self):
+        name = self.destination.text().strip()
+        return (self.folder / (name if name.lower().endswith(".mp4") else name + ".mp4")).with_suffix(".mp4")
+
+
 class ExportJob(QThread):
     progress = Signal(int, str)
 
-    def __init__(self, session, target):
+    def __init__(self, session, target, encoding):
         super().__init__()
         self.path = session.path
         self.data = deepcopy(session.data)
+        self.data.setdefault("output", {}).update(encoding)
         self.target = target
         self.error = None
         self.cancelled = False
@@ -186,9 +233,14 @@ class Player(QMainWindow):
         head.addWidget(self.redo)
         self.key_btn = button("", lambda: manage_key(self), "key", "Gemini API key   Ctrl+K", "flat")
         head.addWidget(self.key_btn)
-        self.new_btn = button("New video", self.new_video, "new", "Process a new video   Ctrl+N")
+        self.new_btn = button("New project", self.new_video, "new", "New project   Ctrl+N")
         head.addWidget(self.new_btn)
-        head.addWidget(button("Open", self.open_file, "open", "Open timeline   Ctrl+O"))
+        head.addWidget(button("Open", self.open_file, "open", "Open project   Ctrl+O"))
+        self.files_btn = button("Open folder", self.project_folder, "open", "Show TXT, SRT, VTT and project files")
+        self.create_btn = button("Create edit", self.create_edit, "cut", "Reuse the saved transcript",
+                                 "primary", "#10322d")
+        head.addWidget(self.files_btn)
+        head.addWidget(self.create_btn)
         self.save_btn = button("Save timeline", self.save, "save", "Save changes   Ctrl+S")
         head.addWidget(self.save_btn)
         self.export_btn = button("Export", self.export_video, "export",
@@ -239,6 +291,11 @@ class Player(QMainWindow):
         self.surface.setStyleSheet("background:black;")
         self.surface.setMinimumSize(470, 240)
         left.addWidget(self.surface, 1)
+        self.audio_caption = label("")
+        self.audio_caption.setAlignment(Qt.AlignCenter)
+        self.audio_caption.setWordWrap(True)
+        self.audio_caption.setStyleSheet("background:#171b22; font-size:22px; padding:24px;")
+        left.addWidget(self.audio_caption, 1)
         self.ruler = Ruler()
         self.ruler.seek.connect(self.seek)
         left.addWidget(self.ruler)
@@ -334,6 +391,7 @@ class Player(QMainWindow):
         heading, row = box()
         row.addWidget(label("Transcript", "title"))
         row.addStretch()
+        row.addWidget(button("Full text", self.show_text, tip="Read and copy the full original transcript"))
         self.filter = QComboBox()
         self.filter.addItems(["Everything", "Silence cuts", "AI speech cuts", "Restored", "Needs review",
                               "All active cuts", "All decisions"])
@@ -348,7 +406,7 @@ class Player(QMainWindow):
         self.search.setPlaceholderText("Find text, time, reason or cut ID")
         self.search.textChanged.connect(self.refilter)
         panel.addWidget(self.search)
-        clocks, row = box()
+        self.clocks, row = box()
         row.setContentsMargins(16, 0, 23, 0)
         edited = label("Edited", "sub")
         edited.setStyleSheet(f"color:{MINT};")
@@ -356,7 +414,7 @@ class Player(QMainWindow):
         row.addWidget(edited)
         row.addStretch()
         row.addWidget(label("Original", "sub"))
-        panel.addWidget(clocks)
+        panel.addWidget(self.clocks)
         self.rows = Rows()
         self.list = QListView()
         self.list.setModel(self.rows)
@@ -373,7 +431,7 @@ class Player(QMainWindow):
         self.empty = label("No matching segments", "sub")
         self.empty.setAlignment(Qt.AlignCenter)
         panel.addWidget(self.empty, 1)
-        details, lines = box(True, spacing=3)
+        self.details, lines = box(True, spacing=3)
         timing, row = box(spacing=4)
         self.edited_range = label("", "sub")
         self.edited_range.setStyleSheet(f"color:{MINT};")
@@ -389,7 +447,9 @@ class Player(QMainWindow):
         self.info.setWordWrap(True)
         self.info.setMaximumHeight(76)
         lines.addWidget(self.info)
-        panel.addWidget(details)
+        panel.addWidget(self.details)
+        self.copy_btn = button("Copy full transcript", self.copy_text, "copy")
+        panel.addWidget(self.copy_btn)
         previews, row = box(spacing=6)
         self.edit_btn = button("Play edit", lambda: self.preview_selected(False), "play",
                                "Hear how the edit sounds across this segment")
@@ -415,8 +475,46 @@ class Player(QMainWindow):
         for key, fn in keys.items():
             QShortcut(QKeySequence(key), self, activated=fn)
 
-    def start_session(self):
+    def remember_position(self):
+        if self.preferences is None:
+            return
+        if self.audition:
+            source = self.audition.return_source
+        else:
+            source = 0. if self.at_end else self.source_position()
+        self.preferences.setValue(self.resume_key, source)
+        self.preferences.sync()
+
+    @property
+    def resume_key(self):
+        # Edits change the timeline checksum. Only a different recording or
+        # timeline path should get a separate position.
+        identity = os.path.normcase(str(self.session.path)) + "\0" + self.session.data["source"]["sha256"]
+        return "positions/" + hashlib.sha256(identity.encode("utf-8")).hexdigest()
+
+    def resume_position(self):
+        if self.preferences is None:
+            return 0.
+        try:
+            source = float(self.preferences.value(self.resume_key, 0.))
+        except (TypeError, ValueError, OverflowError):
+            return 0.
+        return source if 0 < source < self.clock.original else 0.
+
+    def start_session(self, source=None):
         self.throttle.stop()
+        self.transcript_only = self.session.data.get("stage") == "transcript"
+        self.audio_only = self.session.data["source"].get("video_stream", 0) is None
+        self.audio_caption.setVisible(self.audio_only)
+        self.surface.setVisible(not self.audio_only)
+        for widget in (self.undo, self.redo, self.save_btn, self.export_btn, self.filter,
+                       self.clocks, self.details, self.edit_btn):
+            widget.setVisible(not self.transcript_only)
+        for widget in (self.create_btn, self.files_btn, self.copy_btn):
+            widget.setVisible(self.transcript_only)
+        self.search.setPlaceholderText("Find text or time" if self.transcript_only else "Find text, time, reason or cut ID")
+        self.compare.setVisible(not self.transcript_only and not self.isFullScreen())
+        self.panel.setVisible(not self.transcript_only and not self.isFullScreen())
         self.last_jump = self.audition = None
         self.title.setText(self.session.source.name)
         self.title.setToolTip(str(self.session.path))
@@ -427,8 +525,12 @@ class Player(QMainWindow):
             self.filter.setCurrentIndex(0)
             self.search.clear()
         self._prepare_text()
+        if source is None:
+            source = self.resume_position()
+        self.original = False
+        self.position = self.clock.edited_time(source)
         self.sync_edit()
-        self.load(0, False, False)
+        self.load(source, False, False)
         if self.preferences is not None:
             self.preferences.setValue("lastTimeline", str(self.session.path))
             self.preferences.sync()
@@ -438,7 +540,13 @@ class Player(QMainWindow):
         self.lines = {}
         words = self.session.data["words"]
         layout = output_options(self.session.data)["subtitle_settings"]
-        for line in sentences(words):
+        if self.transcript_only:
+            # Use the same boundaries as transcript.srt, across sentence breaks.
+            lines = [dict(id="transcript", word_start=0, word_end=len(words), text="")]
+            layout["media_duration"] = self.clock.original
+        else:
+            lines = sentences(words)
+        for line in lines:
             key = "sem_" + line["id"]
             tokens = [WordTiming(**w) for w in words[line["word_start"]:line["word_end"]]]
             cues = group_words_into_cues(tokens, **layout)
@@ -473,7 +581,7 @@ class Player(QMainWindow):
         self.stats.setText(f"{stamp(self.clock.original-self.clock.duration)} saved   ·   {len(active)} edits")
         self.undo.setEnabled(bool(s.undo_stack))
         self.redo.setEnabled(bool(s.redo_stack))
-        self.status.setText("Unsaved changes" if s.dirty else "Saved")
+        self.status.setText("Transcript ready" if self.transcript_only else "Unsaved changes" if s.dirty else "Saved")
         self.save_btn.setEnabled(s.dirty)
         self.refilter()
         self.sync_ruler()
@@ -524,6 +632,7 @@ class Player(QMainWindow):
             if query and query not in f"{text} {label} {key} {stamp(edited_start)} {stamp(start)}".casefold():
                 return
             rows.append(dict(id=key, ids=(key,), uid=(key, index), start=start, end=end, text=text, label=label,
+                             transcript_only=self.transcript_only,
                              edited_start=edited_start, edited_end=self.clock.edited_time(end),
                              active=active, silence=silence, restored=restored, review=review))
 
@@ -661,7 +770,7 @@ class Player(QMainWindow):
         t = source if original else self.clock.edited_time(source)
         self.position = max(0., min(t, self.total() - .05))
         self._loading = time.monotonic()
-        media = str(self.session.source) if original else self.clock.edl(self.session.source)
+        media = str(self.session.source) if original or self.transcript_only else self.clock.edl(self.session.source)
         self.mpv.pause = True
         start = self.position if original else self.clock.media_time(self.position)
         self.mpv.loadfile(media, start=f"{start:.6f}")
@@ -880,7 +989,10 @@ class Player(QMainWindow):
                 text = words
         if text != self.caption:
             self.caption = text
-            self.mpv.show_text(text, 3600000)
+            if self.audio_only:
+                self.audio_caption.setText(text or "Audio recording")
+            else:
+                self.mpv.show_text(text, 3600000)
 
     def toggle_mute(self):
         self.mpv.mute = not self.mpv.mute
@@ -893,8 +1005,10 @@ class Player(QMainWindow):
 
     def fullscreen(self):
         full = not self.isFullScreen()
-        for w in (self.header, self.compare, self.inspector, self.panel):
+        for w in (self.header, self.inspector):
             w.setVisible(not full)
+        for w in (self.compare, self.panel):
+            w.setVisible(not full and not self.transcript_only)
         if full:
             self.showFullScreen()
         else:
@@ -910,16 +1024,21 @@ class Player(QMainWindow):
             self.number.clearFocus()
 
     def export_video(self):
+        if self.transcript_only:
+            self.show_text()
+            return
         if self.export_job:
             return
         self.apply_threshold()
         suggested = self.session.path.parent / f"{self.session.source.stem} - edited.mp4"
-        file, _ = QFileDialog.getSaveFileName(
-            self, "Export current edit with SRT and VTT subtitles", str(suggested),
-            "MP4 video (*.mp4)", options=QFileDialog.DontConfirmOverwrite)
-        if not file:
-            return
-        target = Path(file if file.lower().endswith(".mp4") else file + ".mp4").with_suffix(".mp4")
+        dialog = ExportDialog(self, suggested, output_options(self.session.data))
+        try:
+            if not dialog.exec():
+                return
+            target = dialog.target()
+            encoding = dialog.advanced.values()
+        finally:
+            dialog.deleteLater()
         outputs = export_paths(target)
         if any(out.resolve() in (self.session.source, self.session.path) or out.is_dir() for out in outputs):
             QMessageBox.warning(self, "Choose another name", "This would replace an input file or folder.")
@@ -929,7 +1048,7 @@ class Player(QMainWindow):
                 self, "Replace existing files?", "Replace these files after export?\n\n" + "\n".join(existing),
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
-        job = self.export_job = ExportJob(self.session, target)
+        job = self.export_job = ExportJob(self.session, target, encoding)
         job.progress.connect(self.export_progress)
         job.finished.connect(self.export_finished)
         self.export_btn.setEnabled(False)
@@ -979,6 +1098,8 @@ class Player(QMainWindow):
             self.close()
 
     def show_results(self, folder, message=None):
+        if not message and self.transcript_only:
+            message = "Transcript ready   ·   TXT, SRT and VTT"
         if not message:
             files = "MP4, SRT and VTT" if (folder / "edited.mp4").exists() else "SRT and VTT"
             message = f"Project ready   ·   Timeline, {files}"
@@ -1014,35 +1135,79 @@ class Player(QMainWindow):
                                       QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel)
         return choice == QMessageBox.Discard or (choice == QMessageBox.Save and self.save())
 
+    def project_folder(self):
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.session.path.parent)))
+
+    def full_text(self):
+        data = self.session.data
+        return transcript_text(data["words"], data.get("output", {}).get("include_speakers", False))
+
+    def copy_text(self):
+        QApplication.clipboard().setText(self.full_text())
+        self.status.setText("Transcript copied")
+
+    def show_text(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Full transcript · Lecture Cut")
+        dialog.setStyleSheet(STYLE + "QDialog {background:#101318;} QPlainTextEdit {background:#191e26; padding:14px; font-size:15px;}")
+        dialog.resize(740, 590)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(label("Original transcript · Includes all spoken words", "title"))
+        text = QPlainTextEdit()
+        text.setReadOnly(True)
+        text.setPlainText(self.full_text())
+        layout.addWidget(text)
+        actions = QHBoxLayout()
+        actions.addWidget(button("Open folder", self.project_folder, "open"))
+        actions.addStretch()
+        actions.addWidget(button("Close", dialog.accept))
+        copy = button("Copy full transcript", self.copy_text, "copy", style="primary", color="#10322d")
+        copy.clicked.connect(lambda: copy.setText("Copied"))
+        actions.addWidget(copy)
+        layout.addLayout(actions)
+        dialog.exec()
+        dialog.deleteLater()
+
+    def create_edit(self):
+        if self.export_job or not self.transcript_only:
+            return
+        self.set_running(False)
+        source = self.audition.return_source if self.audition else self.source_position()
+        dialog = NewVideoDialog(self, upgrade=self.session)
+        if dialog.exec() and self.open_project(dialog.timeline, source=source):
+            self.show_results(dialog.timeline.parent)
+        dialog.deleteLater()
+
     def new_video(self):
         if self.export_job:
             return
         self.set_running(False)
         if not self.confirm_changes():
             return
-        dialog = NewVideoDialog(self)
+        dialog = ProjectDialog(self)
         if dialog.exec() and self.open_project(dialog.timeline) and dialog.processed:
             self.show_results(dialog.timeline.parent)
         dialog.deleteLater()
 
     def open_file(self):
         self.set_running(False)
-        path, _ = QFileDialog.getOpenFileName(self, "Open timeline", str(self.session.path.parent),
-                                              "Timelines (*.json)")
+        path, _ = QFileDialog.getOpenFileName(self, "Open project or timeline", str(self.session.path.parent),
+                                              "Projects and timelines (*.json)")
         if not path or not self.confirm_changes():
             return
         self.open_project(Path(path))
 
-    def open_project(self, path):
+    def open_project(self, path, *, source=None):
         try:
             session = ReviewSession(path)
         except (OSError, KeyError, TypeError, ValueError) as exc:
             QMessageBox.warning(self, "Could not open timeline", str(exc))
             return
+        self.remember_position()
         self.session = session
         if not self.export_job:
             self.export_strip.hide()
-        self.start_session()
+        self.start_session(source)
         return True
 
     def closeEvent(self, event):
@@ -1061,6 +1226,7 @@ class Player(QMainWindow):
         if not self.confirm_changes():
             event.ignore()
             return
+        self.remember_position()
         self.timer.stop()
         self._closed = True
         self.mpv.terminate()
@@ -1081,7 +1247,7 @@ def main(path: Path | None = None) -> int:
     while True:
         if path is None or path.suffix.casefold() != ".json":
             automatic = False
-            dialog = NewVideoDialog(video=path)
+            dialog = ProjectDialog(video=path)
             if not dialog.exec():
                 return 0
             path = dialog.timeline

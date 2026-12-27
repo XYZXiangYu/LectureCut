@@ -8,7 +8,7 @@ from pathlib import Path
 from PySide6.QtCore import QThread, QTimer, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout,
-    QLabel, QLineEdit, QMessageBox, QProgressBar, QSpinBox, QTabWidget, QVBoxLayout, QWidget,
+    QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton, QSpinBox, QTabWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
 from gemini_keys import desktop_keys, safe_error
@@ -17,6 +17,7 @@ from pipeline import VideoSettings, process_video, suggested_folder
 from player_widgets import MINT, STYLE, button, icon, stamp
 
 VIDEO_FILTER = "Videos (*.mp4 *.mkv *.mov *.webm *.avi *.m4v *.ts *.wmv *.mxf);;All files (*)"
+MEDIA_FILTER = "Recordings (*.mp4 *.mkv *.mov *.webm *.avi *.m4v *.ts *.wmv *.mxf *.mp3 *.wav *.flac *.m4a *.aac *.ogg *.opus);;All files (*)"
 JSON_FILTER = "JSON files (*.json)"
 
 
@@ -29,6 +30,7 @@ class PipelineJob(QThread):
         self._api_key = api_key
         self.result = None
         self.error = None
+        self.warning = None
         self.last = None
 
     def report(self, percent, message):
@@ -40,13 +42,17 @@ class PipelineJob(QThread):
 
     def run(self):
         try:
-            self.result = process_video(self.settings, self.report, api_key=self._api_key)
+            self.result = process_video(self.settings, self.report, api_key=self._api_key,
+                                        warning=self.record_warning)
         except InterruptedError:
             pass
         except Exception as exc:
             self.error = safe_error(exc, self._api_key)
         finally:
             self._api_key = None
+
+    def record_warning(self, message):
+        self.warning = message
 
 
 def number(value, low, high, step=1, suffix="", digits=0):
@@ -98,10 +104,112 @@ def hint(text=""):
     return note
 
 
-class NewVideoDialog(QDialog):
+class AdvancedExportSettings(QWidget):
+    def __init__(self, preset="veryfast", crf=19):
+        super().__init__()
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.toggle = QToolButton()
+        self.toggle.setText("Advanced export settings")
+        self.toggle.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.toggle.setCheckable(True)
+        self.toggle.setCursor(Qt.PointingHandCursor)
+        self.toggle.setStyleSheet("QToolButton {border:none; padding:4px; color:#bcd0df;} "
+                                  "QToolButton:hover {color:#5ee4c5;}")
+        layout.addWidget(self.toggle, 0, Qt.AlignLeft)
+        self.options = QWidget(objectName="panel")
+        controls = QVBoxLayout(self.options)
+        controls.setContentsMargins(14, 12, 14, 12)
+        self.preset = combo("ultrafast", "veryfast", "faster", "fast", "medium", "slow")
+        if self.preset.findText(preset) < 0:
+            self.preset.addItem(preset)
+        self.preset.setCurrentText(preset)
+        self.crf = number(crf, 0, 51)
+        controls.addWidget(horizontal("H.264 preset", self.preset, "Quality (CRF)", self.crf))
+        controls.addWidget(hint("Slower presets can reduce file size. Lower CRF improves quality and usually increases file size."))
+        layout.addWidget(self.options)
+        self.toggle.toggled.connect(self.expand)
+        self.expand(False)
+
+    def expand(self, expanded):
+        self.toggle.setArrowType(Qt.DownArrow if expanded else Qt.RightArrow)
+        self.options.setVisible(expanded)
+
+    def values(self):
+        return dict(preset=self.preset.currentText(), crf=self.crf.value())
+
+
+class ProjectDialog(QDialog):
     def __init__(self, parent=None, video=None):
         super().__init__(parent)
-        self.setWindowTitle("New video · Lecture Cut")
+        self.video = video
+        self.timeline = None
+        self.processed = False
+        self.setWindowTitle("New project · Lecture Cut")
+        self.setWindowIcon(icon("logo", MINT))
+        self.setStyleSheet(STYLE + """
+            QDialog {background:#101318;}
+            QPushButton#workflow {background:#191e26; border-radius:12px;}
+            QPushButton#workflow:hover, QPushButton#workflow:focus {border-color:#5ee4c5; background:#1d2b30;}
+            QPushButton#workflow QLabel {background:transparent;}
+        """)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(26, 24, 26, 20)
+        outer.setSpacing(18)
+        outer.addWidget(QLabel("What would you like to do?", objectName="brand"))
+        if video:
+            outer.addWidget(hint(Path(video).name))
+        cards = QHBoxLayout()
+        cards.setSpacing(14)
+        outer.addLayout(cards)
+        for title, glyph, description, action, only in (
+            ("Edit video", "cut", "Transcribe a video, shorten pauses and review optional AI speech cuts.",
+             "Set up an edit  →", False),
+            ("Transcribe", "captions", "Get copy-ready text and subtitles from audio or video. Create an edit later.",
+             "Set up transcription  →", True),
+        ):
+            card = QPushButton(objectName="workflow")
+            card.setAccessibleName(title)
+            card.setCursor(Qt.PointingHandCursor)
+            card.setFixedSize(274, 202)
+            layout = QVBoxLayout(card)
+            layout.setContentsMargins(20, 18, 20, 18)
+            layout.setSpacing(9)
+            mark = QLabel()
+            mark.setPixmap(icon(glyph, MINT).pixmap(32, 30))
+            for widget in (mark, QLabel(title, objectName="brand"), hint(description),
+                           QLabel(action, objectName="saved")):
+                widget.setAttribute(Qt.WA_TransparentForMouseEvents)
+                layout.addWidget(widget)
+            card.clicked.connect(lambda checked=False, mode=only: self.configure(mode))
+            cards.addWidget(card)
+        bottom = QHBoxLayout()
+        bottom.addWidget(button("Open existing project", self.open_existing, "open"))
+        bottom.addStretch()
+        bottom.addWidget(button("Cancel", self.reject))
+        outer.addLayout(bottom)
+
+    def configure(self, only):
+        dialog = NewVideoDialog(self, self.video, transcript_only=only)
+        if dialog.exec():
+            self.timeline, self.processed = dialog.timeline, dialog.processed
+            self.accept()
+        dialog.deleteLater()
+
+    def open_existing(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Open project", "", JSON_FILTER)
+        if path:
+            self.timeline = Path(path)
+            self.accept()
+
+
+class NewVideoDialog(QDialog):
+    def __init__(self, parent=None, video=None, *, transcript_only=False, upgrade=None):
+        super().__init__(parent)
+        self.transcript_only = transcript_only
+        self.upgrade = upgrade
+        title = "Create edit" if upgrade else "Transcribe" if transcript_only else "Edit video"
+        self.setWindowTitle(f"{title} · Lecture Cut")
         self.setWindowIcon(icon("logo", MINT))
         self.setStyleSheet(STYLE + """
             QDialog { background:#101318; }
@@ -123,12 +231,10 @@ class NewVideoDialog(QDialog):
         outer.setContentsMargins(22, 18, 22, 18)
         outer.setSpacing(13)
         top = QHBoxLayout()
-        top.addWidget(QLabel("New video", objectName="brand"))
+        top.addWidget(QLabel(title, objectName="brand"))
         top.addStretch()
         self.key_btn = button("Gemini API key", self.configure_key, "key")
         top.addWidget(self.key_btn)
-        self.open_btn = button("Open timeline", self.open_existing, "open")
-        top.addWidget(self.open_btn)
         outer.addLayout(top)
         self.config = QWidget()
         form = QVBoxLayout(self.config)
@@ -138,11 +244,18 @@ class NewVideoDialog(QDialog):
 
         files = QFormLayout()
         files.setSpacing(10)
-        self.video = QLineEdit(placeholderText="Select a video recording")
+        self.video = QLineEdit(placeholderText="Select audio or video" if transcript_only else "Select a video recording")
         self.folder = QLineEdit(placeholderText="New or empty project folder")
         self.video.editingFinished.connect(self.suggest)
-        files.addRow("Video", horizontal(self.video, button("Browse", self.pick_video)))
-        files.addRow("Project folder", horizontal(self.folder, button("Browse", self.pick_folder)))
+        self.video_picker = horizontal(self.video, button("Browse", self.pick_video))
+        self.folder_picker = horizontal(self.folder, button("Browse", self.pick_folder))
+        files.addRow("Recording" if transcript_only else "Video", self.video_picker)
+        files.addRow("Project folder", self.folder_picker)
+        self.move_video = QCheckBox("Move the original video into this folder after processing")
+        self.move_video.setToolTip("Leave unchecked if other projects need the original path. Audio files stay in place.")
+        if not upgrade or upgrade.data["source"]["video_stream"] is None:
+            self.move_video.setChecked(True)
+            files.addRow("", self.move_video)
         form.addLayout(files)
         self.tabs = QTabWidget()
         form.addWidget(self.tabs)
@@ -160,7 +273,7 @@ class NewVideoDialog(QDialog):
         self.speakers = QCheckBox("Detect speakers using chunks of up to 15 minutes")
         self.audio_form.addRow("", self.speakers)
         self.offset = number(0, -600000, 600000, 10, " ms")
-        self.audio_form.addRow("Time correction", horizontal(self.offset, hint("Use 0 for audio extracted from this video.")))
+        self.audio_form.addRow("Time correction", horizontal(self.offset, hint("Use 0 for audio from this recording.")))
 
         cuts = self.cut_form = self.page("Cuts")
         self.silence_mode, self.silence_speed = silence_controls()
@@ -182,15 +295,16 @@ class NewVideoDialog(QDialog):
         self.characters = number(42, 12, 120)
         self.lines = number(2, 1, 5)
         output.addRow("Subtitles", horizontal("Characters per line", self.characters, "Lines", self.lines))
-        self.preset = combo("veryfast", "ultrafast", "faster", "fast", "medium", "slow")
-        self.crf = number(19, 0, 51)
-        self.encoder = horizontal(self.preset, "Quality (CRF)", self.crf)
-        output.addRow("H.264 preset", self.encoder)
-        output.addRow(hint("Lower CRF improves quality and increases file size. The project keeps the transcript, timeline, caches and synchronized SRT and VTT files together."))
+        output.addRow(hint("Saves the complete transcript as plain text, SRT and VTT subtitles, and reusable word timings."
+                           if transcript_only else "SRT and VTT subtitles are saved with the timeline. You can export the video later with Ctrl+E."))
 
-        self.render = QCheckBox("Render edited.mp4 with synchronized SRT and VTT")
-        self.render.setChecked(True)
+        self.render = QCheckBox("Render edited.mp4 now (optional)")
+        self.render.setToolTip("SRT and VTT are always saved. You can export the video later with Ctrl+E.")
         form.addWidget(self.render)
+        self.advanced = AdvancedExportSettings()
+        form.addWidget(self.advanced)
+        self.advanced.hide()
+        self.render.toggled.connect(self.advanced.setVisible)
         self.notice = hint()
         form.addWidget(self.notice)
         self.confirm_cloud = QCheckBox("I meet the Gemini terms and have permission to send this material.")
@@ -223,6 +337,28 @@ class NewVideoDialog(QDialog):
         # A fresh installation can be used without a key or any upload.
         self.transcript.setCurrentIndex(1)
         self.semantic.setCurrentIndex(2)
+        if transcript_only:
+            self.tabs.setTabVisible(1, False)
+            self.render.hide()
+            self.start.setText("Transcribe")
+            self.transcript.setCurrentIndex(0)
+            files.addRow(hint("Includes copy-ready TXT, SRT and VTT. You can create an edit later."))
+        if upgrade:
+            self.start.setText("Create edit")
+            self.tabs.setTabVisible(0, False)
+            self.tabs.setCurrentIndex(1)
+            self.folder_picker.setEnabled(False)
+            self.folder.setText(str(upgrade.path.parent))
+            self.raw.setText(str(upgrade.path.parent / "raw.json"))
+            self.offset.setValue(upgrade.data["settings"]["offset_ms"])
+            self.characters.setValue(upgrade.data["output"]["max_chars_per_line"])
+            self.lines.setValue(upgrade.data["output"]["max_lines"])
+            files.addRow(hint("Using the saved transcript. No transcription request or audio upload."))
+            if upgrade.data["source"]["video_stream"] is None:
+                files.addRow(hint("Choose the matching video with the same start and duration as the audio."))
+            else:
+                self.video.setText(str(upgrade.source))
+                self.video_picker.setEnabled(False)
         # A change in the material to be sent needs a fresh review of the notice.
         for field in (self.video, self.raw):
             field.textChanged.connect(lambda: self.confirm_cloud.setChecked(False))
@@ -231,7 +367,6 @@ class NewVideoDialog(QDialog):
         self.transcript.currentIndexChanged.connect(self.refresh)
         self.semantic.currentIndexChanged.connect(self.refresh)
         self.speakers.toggled.connect(self.refresh)
-        self.render.toggled.connect(self.refresh)
         self.refresh()
         if video:
             self.set_video(video)
@@ -255,7 +390,6 @@ class NewVideoDialog(QDialog):
         self.chunk.setMaximum(15 if self.speakers.isChecked() else 45)
         self.threshold.setEnabled(scoring != 2)
         self.cut_form.setRowVisible(self.score_picker, scoring == 1)
-        self.encoder.setEnabled(self.render.isChecked())
         sent = []
         if online:
             sent.append("extracted audio")
@@ -285,11 +419,14 @@ class NewVideoDialog(QDialog):
 
     def set_video(self, video):
         self.video.setText(str(Path(video).resolve()))
+        if self.upgrade:
+            return
         self.folder.clear()
         self.suggest()
 
     def pick_video(self):
-        file, _ = QFileDialog.getOpenFileName(self, "Select a recording", self.video.text(), VIDEO_FILTER)
+        file, _ = QFileDialog.getOpenFileName(self, "Select a recording", self.video.text(),
+                                               MEDIA_FILTER if self.transcript_only else VIDEO_FILTER)
         if file:
             self.set_video(file)
 
@@ -304,12 +441,6 @@ class NewVideoDialog(QDialog):
         if path:
             field.setText(path)
 
-    def open_existing(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Open a timeline", self.folder.text(), JSON_FILTER)
-        if path:
-            self.timeline = Path(path)
-            self.accept()
-
     def settings(self):
         self.suggest()
 
@@ -321,7 +452,9 @@ class NewVideoDialog(QDialog):
 
         saved = self.transcript.currentIndex() == 1
         return VideoSettings(
-            video=required(self.video, "a video"), folder=required(self.folder, "a project folder"),
+            transcript_only=self.transcript_only, upgrade=bool(self.upgrade),
+            move_video=self.move_video.isChecked(),
+            video=required(self.video, "a recording"), folder=required(self.folder, "a project folder"),
             raw=required(self.raw, "a saved transcript") if saved else None,
             language=self.language.text().strip() if not saved else "",
             chunk_minutes=self.chunk.value(), diarize=not saved and self.speakers.isChecked(),
@@ -329,8 +462,9 @@ class NewVideoDialog(QDialog):
             silence_speed=self.silence_speed.value() if self.silence_mode.currentIndex() else 0,
             offset_ms=self.offset.value(), semantic=self.semantic.currentIndex() != 2,
             scores=required(self.scores, "saved scores") if self.semantic.currentIndex() == 1 else None,
-            threshold=self.threshold.value(), render=self.render.isChecked(), preset=self.preset.currentText(),
-            crf=self.crf.value(), max_chars=self.characters.value(), max_lines=self.lines.value())
+            threshold=self.threshold.value(), render=self.render.isChecked(),
+            max_chars=self.characters.value(), max_lines=self.lines.value(),
+            **(self.advanced.values() if self.render.isChecked() else {}))
 
     def run(self):
         if self.job:
@@ -364,7 +498,6 @@ class NewVideoDialog(QDialog):
                     return
         self.config.setEnabled(False)
         self.key_btn.setEnabled(False)
-        self.open_btn.setEnabled(False)
         self.start.hide()
         self.cancel.setText("Cancel processing")
         self.status.show()
@@ -391,13 +524,14 @@ class NewVideoDialog(QDialog):
         self.timer.stop()
         job.deleteLater()
         if job.result:
+            if job.warning:
+                QMessageBox.warning(self, "Video location", job.warning)
             self.timeline = job.result
             self.processed = True
             self.accept()
             return
         self.config.setEnabled(True)
         self.key_btn.setEnabled(True)
-        self.open_btn.setEnabled(True)
         self.cancel.setEnabled(True)
         self.cancel.setText("Close")
         self.start.setText("Retry processing")

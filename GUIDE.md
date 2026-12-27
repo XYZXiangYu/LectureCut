@@ -8,7 +8,7 @@ Use your own key and quota. Never commit a key or share it in an issue. Google m
 
 Read [Privacy and sharing](PRIVACY.md) before uploading anything. [Google's Gemini terms](https://aistudio.google.com/docs/terms#use-restrictions) require eligible professional or business development, age 18+ and supported regions. Consumer use is excluded. Offering clients to users in the EEA, UK or Switzerland requires paid services. Ordinary personal study is not clearly covered. The source includes optional cloud commands even with offline defaults.
 
-For eligible use, open **Gemini API key** in **New video**, or press **Ctrl+K** in the player. **Creation guide** illustrates the controls in [AI Studio](https://aistudio.google.com/apikey). Use a dedicated restricted key. The player masks input and uses a pasted key for this session by default. Saving or clearing a key makes no network request.
+For eligible use, open **Gemini API key** in **Transcribe** or **Edit video**, or press **Ctrl+K** in the player. **Creation guide** illustrates the controls in [AI Studio](https://aistudio.google.com/apikey). Use a dedicated restricted key. The player masks input and uses a pasted key for this session by default. Saving or clearing a key makes no network request.
 
 | Key source, in priority order | Desktop | CLI |
 |---|---|---|
@@ -27,13 +27,46 @@ Remove-Item Env:\GEMINI_API_KEY
 
 The last line clears the variable from this shell. Already launched applications keep their inherited copy. Use **Ctrl+K** to see which source is active. Clearing one source can reveal the next. The app never writes your environment or `.env`.
 
+## Project folders and original videos
+
+For both **Edit video** and **Transcribe**, selecting `Lecture 01.mp4` suggests `Lecture 01_LectureCut` beside the recording. If that folder exists, the next suggestion is `Lecture 01_LectureCut (2)`. You can choose another empty folder.
+
+**Move the original video into this folder after processing** is checked by default. The player verifies the video and stores its new location relative to the project file. Keep the whole folder together when moving or backing up the project. Deleting the folder may delete your only copy of the recording.
+
+Uncheck the box if an existing project or another app relies on the current video path. Audio-only files stay in place. Creating an edit from a video transcript keeps the video where you put it. When linking a video to an audio transcript, you can choose whether to move the newly selected video. Opening an existing project never moves its files.
+
+## Transcribe audio or video
+
+1. Launch **Lecture Cut.cmd**. From the player, click **New project** or press **Ctrl+N**. Choose **Transcribe**.
+2. Select a recording and a new or empty project folder. Use **Gemini Transcribe 1** for a new transcription or **Use saved transcript** with a matching word-level JSON for offline processing. Language hints and speaker detection are optional for Gemini.
+3. In **Output**, set subtitle width and line count. Click **Transcribe**. This workflow skips silence detection, AI cut scoring and video rendering.
+4. Click a subtitle to seek or press **Ctrl+F** to search. **Copy full transcript** copies every paragraph, even while search results are filtered. **Full text** opens a selectable text view. The text contains no cue numbers, timestamps or subtitle line breaks.
+
+**Open folder** shows the original recording's outputs.
+
+| File | Purpose |
+|---|---|
+| `transcript.txt` | UTF-8 paragraphs for pasting into notes, with speaker labels when available |
+| `transcript.srt` and `transcript.vtt` | Timed captions on the original recording's clock |
+| `raw.json` | Original transcription data with word timings, required for creating an edit |
+| `project.json` | Reopens the project with **Ctrl+O** |
+
+## Create an edit from a transcript
+
+1. Open `project.json` and choose **Create edit**. Keep the original recording and `raw.json` in place. Lecture Cut checks the transcript and reuses it without submitting audio again.
+2. For an audio-only project, select the corresponding video. Check that the start and content match. Lecture Cut rejects a duration difference over one second, but equal duration alone cannot verify alignment.
+3. Set silence and speech cut options. **Silence only** runs locally. **Gemini Decision 2** sends transcript text for scoring and uses separate quota. Use **Output** to adjust subtitle and video settings.
+4. Click **Create edit**. The editor opens near your previous position. The original TXT, SRT and VTT remain in the folder alongside `timeline.json`, `edited.srt`, `edited.vtt` and the optional `edited.mp4`. Opening `project.json` now opens the edit. **Full text** still includes the original speech, even where you made cuts.
+
+If processing stops, reopen `project.json` and use **Create edit** with the same settings to retry. Keep the original `raw.json` unchanged.
+
 ## Start a new video in Lecture Cut
 
-Open **Lecture Cut.cmd** and click **New video** or press **Ctrl+N**. You can also drag a video onto the launcher. Choose a recording and a new or empty project folder. The suggested folder sits beside the video and gets a unique name so an existing edit stays intact.
+Open **Lecture Cut.cmd** and choose **Edit video**. Press **Ctrl+N** from the player to see both workflows. You can also drag a video onto the launcher. Choose a recording and a new or empty project folder. The suggested folder sits beside the video and gets a unique name so an existing edit stays intact.
 
 1. In **Transcript**, use Gemini Transcribe 1 or select a matching saved `raw.json`. Set an optional language hint and time correction. Audio from the selected video normally uses 0 ms. Speaker detection limits chunks to 15 minutes.
 2. In **Cuts**, choose **Remove** (default) or **Speed up** for silences. Set a multiplier from 1× to 32×. At 4×, an eight-second gap after padding takes two seconds. Speech padding stays at normal speed. Set minimum silence and the Silero sensitivity threshold. Choose Gemini Decision 2, a matching `decisions.json`, or **Silence only**. The default confidence threshold for **AI speech cuts** is 0.95.
-3. In **Output**, set subtitle line length and line count, H.264 preset and CRF quality. Leave **Render edited.mp4** checked to create the video immediately. Turning it off still creates the timeline and synchronized subtitles.
+3. In **Output**, set subtitle line length and line count. **Render edited.mp4 now** starts unchecked for both **Edit video** and **Create edit**. Leave it off to review the timeline and subtitles before exporting with **Ctrl+E**. Check it to render during processing. You can then expand **Advanced export settings** to choose the project's encoding defaults.
 4. Click **Start processing**. The bar shows the current operation, overall progress and elapsed time. The completed timeline opens paused. **Open folder** reveals `timeline.json`, `raw.json`, local caches, `edited.srt`, `edited.vtt` and the optional `edited.mp4`. Later GUI exports reuse the project's encoding and subtitle settings.
 
 Change **Silences** in the player to try different speeds without rerunning Gemini. Restore a specific pause to keep it at normal speed. AI speech cuts still remove selected speech. The CLI equivalent is `edit.py analyze --silence-speed 4`.
@@ -46,15 +79,17 @@ Change **Silences** in the player to try different speeds without rerunning Gemi
 
 ## Preview, restore and export in Lecture Cut
 
-Double-click **Lecture Cut.cmd** to reopen the last project paused at the beginning. Lecture Cut remembers the timeline path locally for your user account. Save with **Ctrl+S** to keep changes between sessions. Drag a different timeline JSON onto the launcher to open it instead.
+Double-click **Lecture Cut.cmd** to reopen the last project paused where you left off. Lecture Cut remembers your place automatically when you switch projects or close the player. Save edits separately with **Ctrl+S**. Drag a different timeline JSON onto the launcher to open it instead.
 
-On first launch, Lecture Cut tries `lecture_edit/timeline.json`. If no timeline is available or the last project cannot be reopened, use **Open timeline** in the startup dialog to locate a project or start a new video.
+On first launch, Lecture Cut tries `lecture_edit/timeline.json`. If no timeline is available or the last project cannot be reopened, use **Open existing project** in the startup dialog or choose a workflow.
 
 1. **Play the edit.** Press Space to start. Amber marks show silence cuts and purple marks show AI speech cuts. Use **Original** to compare at the same point in the lecture. Click the time bar to seek, or use the arrow keys to move five seconds.
 2. **Review the transcript.** Each row shows edited time on the left and original time on the right. For removed passages, the left time is the jump point. Select a row for precise times or search either clock. Click a subtitle to seek. Amber blocks mark removed silence. Purple blocks show the removed words, reason and duration. Select a block and choose **Play edit** or **Play original** to compare the join with the full passage, including 1.1 seconds of context on either side. Double-clicking a block plays the original excerpt. Playback returns to your previous position when the excerpt ends or you press Esc.
 3. **Restore a mistake.** Press **R** after a jump to restore and replay the whole skipped interval, including adjoining or overlapping cuts. To restore just one decision, select it and click **Restore**. The **Everything** menu filters the transcript by cut type, restored material or items needing review. **Cut sentence** applies to the whole scored sentence, which may span several subtitles. **Use threshold** clears a manual decision about a sentence.
 4. **Tune the threshold.** A lower value removes more speech. The duration and cut list update from the probabilities in the timeline. Manual decisions survive threshold changes. **AI speech cuts** switches this layer off and on without losing those decisions. Timelines with silence cuts alone have no threshold control.
 5. **Save deliberately.** Ctrl+Z and Ctrl+Y undo and redo changes. **Save timeline** or Ctrl+S writes the current timeline. Closing with unsaved edits offers Save, Discard and Cancel. The player checks the original video checksum on open and refuses to overwrite a timeline changed by another program.
+
+**Playback speed.** In **Edited**, the playback multiplier also applies to accelerated pauses. With playback at 2× and silences at 4×, speech plays at 2× and pauses reach about 8×. Very short pauses may play at the speech rate. **Original** uses only the playback multiplier. Export uses only the silence multiplier.
 
 **Grouped pauses.** In **Everything** and **All decisions**, consecutive silence rows with the same status appear as one block when the search box is empty. For example, a 0.7-second pause and a 1.8-second pause show as 2.5 seconds even if they span a longer passage. The player and exporter still treat each pause separately, preserving speech between them. **Restore** and undo apply to the whole block. To edit a single pause, choose **Silence cuts** or **Restored**, or search for its cut ID.
 
@@ -63,22 +98,35 @@ Ctrl+F searches text, times, cut IDs and reasons. C toggles captions, M toggles 
 ### Reopen a saved timeline
 
 1. Press **Ctrl+O** or click **Open** in the player. Playback pauses and the file picker opens in the current timeline’s folder.
-2. Browse to the project folder and select `timeline.json` (for example, `lecture_edit/timeline.json`). The `raw.json` file contains the transcript alone. Use **New video** to process a new recording.
+2. Browse to the project folder and select `timeline.json` (for example, `lecture_edit/timeline.json`) or `project.json` for a project started with **Transcribe**. The `raw.json` file is a transcript input. Use **New project** to process a new recording.
 3. If the current timeline has unsaved edits, choose **Save** to keep them before switching, **Discard** to switch without saving, or **Cancel** to stay in the current project.
 
-The edit opens paused at the beginning with the saved transcript, subtitle timings, cut decisions, AI speech cut settings and silence speed. Undo and redo history starts fresh. Reopening runs locally without reprocessing the video or calling Gemini.
+The project opens paused in **Edited** at the saved point in the original recording. If that point falls inside a removed passage, playback resumes at the next kept frame. Closing during a **Play edit** or **Play original** excerpt preserves your position before the excerpt. New projects and projects played to the end start at the beginning.
+
+The saved transcript, subtitle timings, cut decisions, AI speech cut settings and silence speed reload locally without reprocessing the video or calling Gemini. Undo and redo history starts fresh.
 
 **If the player reports that the original video is missing or changed**, check the location recorded in `source.path` inside `timeline.json`. Relative paths start from the timeline’s folder. Restore the original recording there. The player checks its SHA-256 checksum, so a re-encoded copy or exported edit won’t work.
 
 ### Export from the player
 
-Click **Export** or press **Ctrl+E** and choose an MP4 name. The player writes a video and matching **SRT** and **VTT** subtitle files in the chosen folder. It asks before replacing existing files. Export always uses the edited timeline, including unsaved changes, even when previewing the original. It leaves the saved timeline untouched.
+Click **Export** or press **Ctrl+E** in the editing player. Edit the suggested filename or use **Browse** to choose a destination. Click **Export** in the dialog to write an MP4 video and matching **SRT** and **VTT** subtitles. The player asks before replacing existing files. Export always uses the edited timeline, including unsaved changes, even when previewing the original. It leaves the saved timeline untouched.
 
 You can keep reviewing while FFmpeg renders. Further changes apply to the next export. The progress bar tracks audio preparation, encoded frames and timing verification. **Cancel** discards unfinished work. **Open folder** reveals the completed files.
 
 Export uses the current silence mode and speed, AI speech cut settings and manual decisions, along with the project's encoding and subtitle settings. The preview speed menu, mute, volume and caption visibility have no effect on the files. For example, choosing **Speed up** at **4×** and watching at **1.5×** exports speech at normal speed and pauses at approximately **4×**.
 
 The player previews the original media through an in-memory libmpv edit list. It makes no API calls and writes no preview video. Captions follow the original word times and hide skipped speech. Export rebuilds subtitle cues on the edited clock and applies short audio fades at joins. To render a saved timeline from the CLI, run `python edit.py render lecture_edit\timeline.json`.
+
+#### Advanced export settings
+
+The section starts collapsed. Leave it closed to use the project's saved settings. New projects default to **veryfast** and **CRF 19**.
+
+| Control | What it changes |
+|---|---|
+| **H.264 preset** | Faster presets finish sooner. Slower presets spend more time on compression and can reduce file size at similar quality. |
+| **Quality (CRF)** | Lower values preserve more detail and usually produce larger files. Higher values allow more compression. |
+
+Changes made in **Ctrl+E** apply to that export only, even if you collapse the section before clicking **Export**. Reopening the dialog loads the project defaults again. These controls affect only the MP4 video. Transcription, playback, cut timing and subtitles stay the same.
 
 ## Edit a video offline
 

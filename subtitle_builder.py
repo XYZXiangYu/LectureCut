@@ -181,6 +181,26 @@ def extract_words(response_or_data: Any) -> list[WordTiming]:
     return words
 
 
+def transcript_text(words: list[dict], include_speakers=False) -> str:
+    """Readable paragraphs independent of caption wrapping and edit decisions."""
+    paragraphs, tokens = [], []
+    previous = None
+    for word in words:
+        if previous and (word.get("speaker") != previous.get("speaker")
+                         or word["start"] - previous["end"] >= 2
+                         or (len(tokens) >= 65 and _SENTENCE_END_RE.search(previous["text"]))
+                         or len(tokens) >= 150):
+            paragraphs.append(" ".join(tokens))
+            tokens = []
+        if not tokens and include_speakers and word.get("speaker"):
+            tokens.append(f'[{word["speaker"]}]')
+        tokens.append(" ".join(word["text"].split()))
+        previous = word
+    if tokens:
+        paragraphs.append(" ".join(tokens))
+    return "\n\n".join(re.sub(r" +([,.;:!?%…])", r"\1", p) for p in paragraphs)
+
+
 def _wrap_lines(words: list[str], max_chars_per_line: int, max_lines: int) -> str | None:
     """Wrap words into up to `max_lines` balanced lines."""
     full_text = " ".join(words)

@@ -6,9 +6,13 @@ Lecture Cut runs on your computer. The maintainer receives no telemetry, keys, r
 
 After setup, you can import a matching saved transcript and choose **Silence only** or **Use saved scores**. Detection, review, threshold changes, playback and export work locally. These actions require no Gemini key. Starting a new cloud job is a separate choice.
 
-The desktop player stores the full path of the last successfully opened timeline in your local user settings so it can reopen that project on startup. Opening another project replaces the stored path.
+The desktop player stores the full path of the last successfully opened timeline in your local user settings. Opening another project replaces that path. The player also keeps a separate playback position for each project in the same settings, keyed by a hash of the timeline path and recording checksum. Moving or renaming the timeline starts a new position history. Positions stay on this computer and are excluded from timeline files and exports.
 
 Your project may contain the original path and checksum, full transcript (including deleted speech), speaker labels, timestamps, interaction IDs, model responses, scores, subtitles, a timeline and rendered video. The editor uses temporary audio files. Interrupted jobs may leave partial files. A separate local usage database holds request timing and quota counters. Protect these files and any backups or synced copies. Delete them locally when no longer needed. Removing a cut from playback does not erase the underlying content.
+
+New desktop projects move the original video into the project folder by default. Check whether that folder is shared or synced before processing. Uncheck **Move the original video** to keep it at its current location. Back up the recording before deleting a project folder.
+
+**Transcribe** saves the complete recording's text and captions locally. **Create edit** reuses the saved transcription and preserves those originals. **Copy full transcript** places all speech on the system clipboard, including passages hidden by search or removed from the edit. Check clipboard history and sync settings before copying sensitive material.
 
 ## Optional Google Gemini requests
 

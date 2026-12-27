@@ -10,10 +10,18 @@ from subtitle_builder import (
     format_srt_time,
     group_words_into_cues,
     parse_timestamp,
+    transcript_text,
 )
 
 
 class SubtitleBuilderTests(unittest.TestCase):
+    def test_copy_text_uses_paragraphs_and_optional_speakers(self):
+        words = [dict(text=text, start=i, end=i+.5, speaker=speaker)
+                 for i, (text, speaker) in enumerate([("Hello", "A"), (",", "A"),
+                                                     ("world!", "A"), ("Hi.", "B")])]
+        self.assertEqual(transcript_text(words), "Hello, world!\n\nHi.")
+        self.assertEqual(transcript_text(words, True), "[A] Hello, world!\n\n[B] Hi.")
+
     def test_parse_timestamp_formats(self) -> None:
         self.assertAlmostEqual(parse_timestamp("1.25s"), 1.25)
         self.assertAlmostEqual(parse_timestamp("1250ms"), 1.25)

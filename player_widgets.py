@@ -220,7 +220,8 @@ class RowPainter(QStyledItemDelegate):
         w = max(120, self.parent().viewport().width() - 33)
         metrics = QFontMetrics(QFont("Segoe UI", 10))
         rect = metrics.boundingRect(QRect(0, 0, w, 5000), Qt.TextWordWrap, row["text"])
-        return QSize(1, 41 + rect.height())
+        overhead = 31 if row.get("transcript_only") else 41
+        return QSize(1, overhead + rect.height())
 
     def paint(self, p, option, index):
         row = index.data(Qt.UserRole)
@@ -247,7 +248,8 @@ class RowPainter(QStyledItemDelegate):
             p.drawRoundedRect(r, 7, 7)
         if playing or selected or row["restored"] or removed:
             p.fillRect(r.x()+5, r.y()+8, 3, r.height()-16, QColor(color))
-        header = QRect(r.x()+15, r.y()+3, r.width()-26, 23)
+        compact = row.get("transcript_only")
+        header = QRect(r.x()+15, r.y()+1 if compact else r.y()+3, r.width()-26, 19 if compact else 23)
         if row["silence"]:
             header.setHeight(r.height()-6)
         p.setFont(QFont("Consolas", 10))
@@ -255,7 +257,8 @@ class RowPainter(QStyledItemDelegate):
         p.setPen(QColor(MINT))
         p.drawText(header, Qt.AlignLeft | Qt.AlignVCenter, edited)
         p.setPen(QColor(SOFT))
-        p.drawText(header, Qt.AlignRight | Qt.AlignVCenter, original)
+        if not compact:
+            p.drawText(header, Qt.AlignRight | Qt.AlignVCenter, original)
         if row["label"]:
             metrics = p.fontMetrics()
             middle = header.adjusted(metrics.horizontalAdvance(edited) + 7, 0,
@@ -270,5 +273,6 @@ class RowPainter(QStyledItemDelegate):
         if row["text"]:
             p.setFont(QFont("Segoe UI", 10))
             p.setPen(QColor("#d8cfee" if removed else TEXT))
-            p.drawText(r.adjusted(15, 25, -12, -6), Qt.TextWordWrap | Qt.AlignTop, row["text"])
+            body = r.adjusted(15, 20, -12, -4) if compact else r.adjusted(15, 25, -12, -6)
+            p.drawText(body, Qt.TextWordWrap | Qt.AlignTop, row["text"])
         p.restore()

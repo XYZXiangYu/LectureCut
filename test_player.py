@@ -218,7 +218,7 @@ class DesktopTests(unittest.TestCase):
         import player
 
         with tempfile.TemporaryDirectory() as folder, patch.object(player, "QApplication") as app, \
-                patch.object(player, "Player") as window, patch.object(player, "NewVideoDialog") as dialog, \
+                patch.object(player, "Player") as window, patch.object(player, "ProjectDialog") as dialog, \
                 patch.object(player, "QMessageBox") as messages:
             root = Path(folder)
             settings = QSettings(str(root / "test.ini"), QSettings.IniFormat)
@@ -267,7 +267,7 @@ class DesktopTests(unittest.TestCase):
 
     def test_live_playback_and_edits(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-        from PySide6.QtCore import QSettings, Qt
+        from PySide6.QtCore import QSettings, Qt, QTimer
         from PySide6.QtTest import QTest
         from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
         from player import Player
@@ -311,6 +311,9 @@ class DesktopTests(unittest.TestCase):
                 ui.seek(1.2)
                 wait_for(lambda: ui.mpv.speed == 2)
                 self.assertAlmostEqual(ui.source_position(), 1.4, delta=.11)
+                ui.speed.setCurrentText("2×")
+                self.assertEqual(ui.mpv.speed, 4)
+                ui.speed.setCurrentText("1×")
                 ui.seek(0)
                 wait_for(lambda: ui.mpv.speed == 1)
                 ui.undo.click()
@@ -372,9 +375,22 @@ class DesktopTests(unittest.TestCase):
                 out = video.with_name("new export.mp4")
                 updates = []
                 ui.progress.valueChanged.connect(updates.append)
+                def configure_export():
+                    dialog = app.activeModalWidget()
+                    dialog.browse()
+                    dialog.advanced.toggle.click()
+                    dialog.advanced.preset.setCurrentText("fast")
+                    dialog.advanced.crf.setValue(23)
+                    dialog.advanced.toggle.click()
+                    dialog.accept()
+
                 with patch.object(QFileDialog, "getSaveFileName", return_value=(str(out), "")), \
                         patch.object(QMessageBox, "warning") as warn:
+                    QTimer.singleShot(0, configure_export)
                     ui.export_btn.click()
+                    self.assertEqual(ui.export_job.data["output"]["preset"], "fast")
+                    self.assertEqual(ui.export_job.data["output"]["crf"], 23)
+                    self.assertEqual(ui.session.data.get("output"), data.get("output"))
                     self.assertFalse(ui.export_btn.isEnabled())
                     self.assertTrue(ui.progress.isVisible())
                     ui.undo.click()  # Changes during encoding must not affect the snapshot.
@@ -395,11 +411,15 @@ class DesktopTests(unittest.TestCase):
                         self.assertIn("00:00:02", text)
                     self.assertEqual(load_timeline(path), data)
                     with patch.object(QMessageBox, "question", return_value=QMessageBox.No):
+                        QTimer.singleShot(0, configure_export)
                         ui.export_btn.click()
                         self.assertIsNone(ui.export_job)
                 ui.redo.click()
                 ui.save_btn.click()
                 self.assertIs(ReviewSession(path).cuts["sem_s0002"]["manual_override"], False)
+                first = path
+                ui.load(6., True, False)
+                wait_for(lambda: abs(ui.source_position() - 6.) < .11)
 
                 # Two pauses with 0.3s of protected audio between them.
                 data["cuts"][0]["end_frame"] = 14
@@ -412,6 +432,7 @@ class DesktopTests(unittest.TestCase):
                     self.assertFalse(ui.open_project(video.with_name("missing.json")))
                 self.assertEqual(prefs.value("lastTimeline"), str(path.resolve()))
                 wait_for(lambda: len(ui.rows.rows) == 4)
+                self.assertAlmostEqual(ui.position, 0., delta=.11)
                 ui.list.setCurrentIndex(ui.rows.index(1, 0))
                 self.assertEqual(ui.selected()["ids"], ("cut_0001", "cut_0002"))
                 self.assertIn("0.7s", ui.selected()["label"])
@@ -425,6 +446,28 @@ class DesktopTests(unittest.TestCase):
                 self.assertEqual(ui.rows.rows[0]["ids"], ("cut_0001", "cut_0002"))
                 ui.search.setText("cut_0002")
                 self.assertEqual(ui.selected()["ids"], ("cut_0002",))
+
+                # Both projects reference the same recording. The temporary
+                # cut audition must not replace the second project's position.
+                ui.load(8., False, False)
+                wait_for(lambda: abs(ui.source_position() - 8.) < .11)
+                ui.preview_selected()
+                self.assertTrue(ui.open_project(first))
+                wait_for(lambda: abs(ui.source_position() - 6.) < .11)
+                self.assertFalse(ui.running)
+                self.assertFalse(ui.original)
+                self.assertFalse(ui.session.dirty)
+                self.assertTrue(ui.open_project(path))
+                wait_for(lambda: abs(ui.source_position() - 8.) < .11)
+                ui.load(5., False, False)
+                wait_for(lambda: abs(ui.source_position() - 5.) < .11)
+                ui.close()
+                data["settings"] = dict(silence_speed=4)
+                save_json(path, data)
+                ui = Player(path, mpv_options={"vo": "null", "ao": "null"}, preferences=prefs)
+                wait_for(lambda: abs(ui.source_position() - 5.) < .11)
+                self.assertFalse(ui.running)
+                self.assertEqual(load_timeline(path), data)
             finally:
                 ui.throttle.stop()
                 ui.session.saved = ui.session.snapshot()

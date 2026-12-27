@@ -41,6 +41,170 @@ class PipelineTests(unittest.TestCase):
     def report(self, percent, stage):
         self.ticks.append(percent)
 
+    def test_default_project_moves_video_without_rendering(self):
+        from preview import ReviewSession
+        self.assertEqual(self.folder.name, "Talk 1_LectureCut")
+        digest = sha256(self.video)
+        path = process_video(replace(self.options, raw=self.raw), self.report)
+        self.assertFalse(self.video.exists())
+        self.assertEqual(ReviewSession(path).source, self.folder / self.video.name)
+        self.assertEqual(sha256(self.folder / self.video.name), digest)
+        self.assertEqual(load_timeline(path)["source"]["path"], self.video.name)
+        self.assertFalse((self.folder / "edited.mp4").exists())
+        self.assertTrue((self.folder / "edited.vtt").exists())
+        self.assertEqual(suggested_folder(self.video).name, "Talk 1_LectureCut (2)")
+
+    def test_cross_drive_move_reserves_export_name(self):
+        from preview import ReviewSession
+        video = self.video.rename(self.root / "edited.mp4")
+        digest = sha256(video)
+        with patch("pipeline.os.link", side_effect=OSError("different drives")):
+            path = process_video(replace(self.options, video=video, raw=self.raw), self.report)
+        self.assertFalse(video.exists())
+        self.assertEqual(ReviewSession(path).source.name, "edited (original).mp4")
+        self.assertEqual(sha256(ReviewSession(path).source), digest)
+
+    def test_failed_move_keeps_original_playable(self):
+        from preview import ReviewSession
+        warnings = []
+        with patch("pipeline.os.link", side_effect=OSError("different drives")), \
+                patch("pipeline._copy_video", side_effect=OSError("full disk")):
+            path = process_video(replace(self.options, raw=self.raw), self.report, warning=warnings.append)
+        self.assertEqual(ReviewSession(path).source, self.video)
+        self.assertIn("full disk", warnings[0])
+        self.assertFalse((self.folder / self.video.name).exists())
+
+    def test_transcribe_then_upgrade_without_second_upload(self):
+        from preview import ReviewSession
+        opts = replace(self.options, transcript_only=True, semantic=True)
+        with patch("pipeline._transcribe", side_effect=lambda *a: shutil.copyfile(self.raw, a[2])) as upload, \
+                patch("pipeline.score_transcript", side_effect=AssertionError("unexpected scoring")), \
+                patch("edit.speech_intervals", side_effect=AssertionError("unexpected VAD")):
+            path = process_video(opts, self.report, api_key="test")
+            upload.assert_called_once()
+        self.assertEqual(path.name, "project.json")
+        self.assertEqual(ReviewSession(path).data["stage"], "transcript")
+        self.assertFalse((self.folder / "timeline.json").exists())
+        text = self.folder / "transcript.txt"
+        self.assertEqual(text.read_text(encoding="utf-8"), "First.\n\nLast.\n")
+        for ext in ("srt", "vtt"):
+            cues = (self.folder / f"transcript.{ext}").read_text(encoding="utf-8")
+            self.assertIn("Last.", cues)
+            self.assertIn("00:01:00", cues)
+        self.assertEqual(sorted(self.ticks), self.ticks)
+        raw = self.folder / "raw.json"
+        upgrade = replace(self.options, video=ReviewSession(path).source, upgrade=True, raw=raw)
+        with patch("pipeline._transcribe", side_effect=AssertionError("second upload")), \
+                patch("pipeline.configured_key", side_effect=AssertionError("offline")):
+            with patch("pipeline._score_and_export", side_effect=InterruptedError), self.assertRaises(InterruptedError):
+                process_video(upgrade, self.report)
+            self.assertEqual(ReviewSession(path).data["stage"], "transcript")
+            timeline = process_video(upgrade, self.report)
+        self.assertEqual(ReviewSession(path).path, timeline)
+        self.assertEqual(sha256(raw), sha256(self.raw))
+        self.assertTrue(load_timeline(timeline)["cuts"])
+        self.assertTrue((self.folder / "edited.srt").exists())
+        self.assertEqual(ReviewSession(timeline).source, self.folder / self.video.name)
+        self.assertEqual(text.read_text(encoding="utf-8"), "First.\n\nLast.\n")
+
+    def test_audio_transcript_and_changed_raw_guard(self):
+        from preview import ReviewSession
+        audio = self.root / "audio.wav"
+        subprocess.run(["ffmpeg", "-v", "error", "-i", str(self.video), "-vn", str(audio)], check=True)
+        path = process_video(replace(self.options, video=audio, raw=self.raw, transcript_only=True), self.report)
+        self.assertIsNone(ReviewSession(path).data["source"]["video_stream"])
+        self.assertTrue(audio.exists())
+        raw = self.folder / "raw.json"
+        save_json(raw, {})
+        upgrade = replace(self.options, upgrade=True, raw=raw, render=False)
+        with self.assertRaisesRegex(ValueError, "transcript has changed"):
+            process_video(upgrade, self.report)
+        shutil.copyfile(self.raw, raw)
+        self.assertTrue(process_video(upgrade, self.report).is_file())
+
+    @unittest.skipUnless(importlib.util.find_spec("PySide6") and importlib.util.find_spec("mpv"), "Desktop")
+    def test_audio_transcript_playback(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+        from PySide6.QtTest import QTest
+        from player import Player
+        app = QApplication.instance() or QApplication([])
+        audio = self.root / "lecture.wav"
+        subprocess.run(["ffmpeg", "-v", "error", "-i", str(self.video), "-vn", str(audio)], check=True)
+        path = process_video(replace(self.options, video=audio, raw=self.raw, transcript_only=True), self.report)
+        try:
+            ui = Player(path, mpv_options={"vo": "null", "ao": "null"})
+        except (OSError, ImportError) as exc:
+            self.skipTest(f"libmpv unavailable: {exc}")
+        try:
+            ui.show()
+            ui.seek(.4)
+            for _ in range(100):
+                QTest.qWait(30)
+                if ui._loading is None:
+                    break
+            self.assertIsNone(ui._loading)
+            self.assertTrue(ui.audio_caption.isVisible())
+            self.assertEqual(ui.audio_caption.text(), "First.")
+            self.assertAlmostEqual(ui.position, .4, delta=.1)
+        finally:
+            ui.close()
+            app.processEvents()
+
+    @unittest.skipUnless(importlib.util.find_spec("PySide6") and importlib.util.find_spec("mpv"), "Desktop")
+    def test_transcript_player_and_upgrade_dialog(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton
+        from PySide6.QtCore import QTimer
+        from new_video import NewVideoDialog, ProjectDialog
+        from player import Player
+        app = QApplication.instance() or QApplication([])
+        chooser = ProjectDialog(video=self.video)
+        cards = chooser.findChildren(QPushButton, "workflow")
+        self.assertEqual([c.accessibleName() for c in cards], ["Edit video", "Transcribe"])
+        with patch("new_video.NewVideoDialog.exec", return_value=0):
+            cards[1].click()
+        d = NewVideoDialog(video=self.video, transcript_only=True)
+        d.transcript.setCurrentIndex(1)
+        d.raw.setText(str(self.raw))
+        self.assertFalse(d.tabs.isTabVisible(1))
+        self.assertTrue(d.render.isHidden())
+        path = process_video(d.settings(), self.report)
+        try:
+            ui = Player(path, mpv_options={"vo": "null", "ao": "null"})
+        except (OSError, ImportError) as exc:
+            self.skipTest(f"libmpv unavailable: {exc}")
+        try:
+            ui.show()
+            app.processEvents()
+            self.assertTrue(ui.create_btn.isVisible())
+            self.assertTrue(ui.panel.isHidden())
+            ui.search.setText("Last")
+            self.assertEqual(ui.rows.rowCount(), 1)
+            with patch.object(QApplication, "clipboard") as clipboard:
+                ui.copy_btn.click()
+                clipboard.return_value.setText.assert_called_once_with("First.\n\nLast.")
+            def start_upgrade():
+                dialog = app.activeModalWidget()
+                self.assertIsInstance(dialog, NewVideoDialog)
+                self.assertFalse(dialog.tabs.isTabVisible(0))
+                self.assertEqual(dialog.settings().raw, path.parent / "raw.json")
+                self.assertFalse(dialog.render.isChecked())
+                dialog.start.click()
+            QTimer.singleShot(0, start_upgrade)
+            with patch.object(QMessageBox, "warning", side_effect=lambda *a: app.activeModalWidget().reject()) as warn, \
+                    patch("pipeline._transcribe", side_effect=AssertionError("duplicate upload")):
+                ui.create_btn.click()
+                warn.assert_not_called()
+            self.assertTrue(ui.panel.isVisible())
+            self.assertTrue(ui.create_btn.isHidden())
+            self.assertEqual(ui.full_text(), "First.\n\nLast.")
+            self.assertTrue(ui.open_project(path))
+            self.assertFalse(ui.transcript_only)
+        finally:
+            ui.close()
+            app.processEvents()
+
     def test_local_work_overlaps_cloud_stages_and_is_reused(self):
         detecting, decoding = Event(), Event()
         speech = [[0, 1], [60, 61]]
@@ -72,7 +236,7 @@ class PipelineTests(unittest.TestCase):
                 patch("pipeline.score_transcript", side_effect=score), \
                 patch("pipeline.apply_scores"), \
                 patch("render.decode_pcm", side_effect=AssertionError("duplicate decode")):
-            process_video(replace(self.options, semantic=True), self.report, api_key="test")
+            process_video(replace(self.options, semantic=True, render=True), self.report, api_key="test")
         vad.assert_called_once()
         self.assertEqual(len(paths), 1)
         self.assertFalse(paths[0].parent.exists())
@@ -102,8 +266,9 @@ class PipelineTests(unittest.TestCase):
         with patch("pipeline.decode_pcm", side_effect=prepare), \
                 patch("pipeline.score_transcript", side_effect=score), \
                 self.assertRaises(InterruptedError):
-            process_video(replace(self.options, raw=self.raw, semantic=True), cancel, api_key="test")
+            process_video(replace(self.options, raw=self.raw, semantic=True, render=True), cancel, api_key="test")
         self.assertIn("rate limit to reset", messages[0])
+        self.assertTrue(self.video.exists())
         self.assertIn("Preparing export audio 50%", messages[0])
         self.assertFalse(any(p.is_dir() for p in self.folder.iterdir()))
 
@@ -129,7 +294,7 @@ class PipelineTests(unittest.TestCase):
         self.assertTrue(self.video.exists())
 
     def test_import_offline_export_and_protect_existing_edit(self):
-        settings = replace(self.options, raw=self.raw, max_chars=35)
+        settings = replace(self.options, raw=self.raw, max_chars=35, render=True, move_video=False)
         with patch("google.genai.Client", side_effect=AssertionError("unexpected network")):
             path = process_video(settings, self.report)
         self.assertEqual(self.ticks[-1], 100)
@@ -210,7 +375,19 @@ class PipelineTests(unittest.TestCase):
         d.raw.setText(str(self.raw))
         d.semantic.setCurrentIndex(2)
         self.assertIn("Offline", d.notice.text())
+        self.assertFalse(d.render.isChecked())
+        self.assertTrue(d.advanced.isHidden())
+        d.render.setChecked(True)
+        self.assertFalse(d.advanced.isHidden())
+        self.assertTrue(d.advanced.options.isHidden())
+        self.assertEqual(d.advanced.values(), dict(preset="veryfast", crf=19))
+        d.advanced.toggle.click()
+        self.assertFalse(d.advanced.options.isHidden())
+        d.advanced.crf.setValue(22)
+        self.assertEqual(d.settings().crf, 22)
         d.render.setChecked(False)
+        self.assertEqual(d.settings().crf, 19)
+        self.assertTrue(d.move_video.isChecked())
         d.characters.setValue(39)
         timer = QTimer(d, singleShot=True, interval=20000)
         timer.timeout.connect(d.reject)

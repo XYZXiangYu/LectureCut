@@ -127,6 +127,10 @@ class ReviewSession:
 
     def __init__(self, path: Path):
         self.path = path.resolve()
+        if self.path.name.casefold() == "project.json":
+            project = load_timeline(self.path)
+            if project.get("stage") == "edited":
+                self.path = self.path.with_name("timeline.json")
         self.digest = sha256(self.path)
         self.data = load_timeline(self.path)
         self.source = (self.path.parent / self.data["source"]["path"]).resolve()

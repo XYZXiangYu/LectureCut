@@ -16,6 +16,8 @@ dist/
 Input/
 lecture_edit/
 * - edit*/
+*_LectureCut*/
+* - transcript*/
 *.json
 *.jsonl
 *.sqlite*
