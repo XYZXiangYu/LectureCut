@@ -161,7 +161,10 @@ class PipelineTests(unittest.TestCase):
         app = QApplication.instance() or QApplication([])
         chooser = ProjectDialog(video=self.video)
         cards = chooser.findChildren(QPushButton, "workflow")
-        self.assertEqual([c.accessibleName() for c in cards], ["Edit video", "Transcribe"])
+        self.assertEqual([c.accessibleName() for c in cards], ["Edit video", "Transcribe", "Match slides"])
+        with patch("slide_setup.NewSlidesDialog.exec", return_value=0) as slides:
+            cards[2].click()
+            slides.assert_called_once()
         with patch("new_video.NewVideoDialog.exec", return_value=0):
             cards[1].click()
         d = NewVideoDialog(video=self.video, transcript_only=True)

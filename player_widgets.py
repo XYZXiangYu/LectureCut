@@ -14,6 +14,11 @@ PATHS = {
     "logo": "M3 9v6 M8 4v16 M13 7v10 M18 3v18 M23 10v4",
     "open": "M3 18V5h7l2 3h8v3 M3 19l3-8h16l-3 8z",
     "new": "M4 12h16 M12 4v16",
+    "slides": "M2 3h22v15H2z M13 18v4 M7 22h12 M6 7h8 M6 11h13 M6 14h10",
+    "crop": "M6 2v16h17 M2 6h16v16",
+    "left": "M16 5l-7 7 7 7",
+    "right": "M9 5l7 7-7 7",
+    "check": "M4 13l6 6L22 5",
     "key": "M12 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0 M12 12h11v3 M19 12v4 M6 12h.2",
     "copy": "M8 8h13v13H8z M5 16H3V3h13v2",
     "save": "M5 3h11l5 5v13H3V3h2 M8 3v6h8V3 M8 21v-8h8v8",
@@ -46,7 +51,7 @@ QMainWindow, #root { background:#101318; }
 #saved { color:#5ee4c5; font-weight:600; }
 #review, #panel { background:#191e26; border:1px solid #2b333e; border-radius:12px; }
 #divider { background:#303844; }
-QPushButton, QComboBox, QLineEdit, QDoubleSpinBox {
+QPushButton, QComboBox, QLineEdit, QDoubleSpinBox, QSpinBox {
     background:#252c37; border:1px solid #343d4c; border-radius:7px;
     padding:6px 10px; font-weight:500;
 }
@@ -64,8 +69,11 @@ QPushButton#primary:disabled {background:#284b48; color:#83c2b5;}
 QPushButton#tab {background:transparent; border:0px; padding:6px; color:#adb7c9;}
 QPushButton#tab:checked {background:#303845; color:white; font-weight:600;}
 QPushButton#tab:hover {color:#5ee4c5;}
-QLineEdit, QDoubleSpinBox { background:#12171f; border-color:#343d4b; padding:6px; }
-QLineEdit:focus, QDoubleSpinBox:focus {border:1px solid #5ee4c5;}
+QLineEdit, QDoubleSpinBox, QSpinBox { background:#12171f; border-color:#343d4b; padding:6px; }
+QLineEdit:focus, QDoubleSpinBox:focus, QSpinBox:focus {border:1px solid #5ee4c5;}
+QMenu { background:#202733; border:1px solid #343d4b; padding:5px; }
+QMenu::item { padding:6px 16px; }
+QMenu::item:selected { background:#355650; }
 QComboBox {padding:5px 8px;}
 QComboBox QAbstractItemView {background:#232a34; selection-background-color:#355650; padding:4px;}
 QListView {background:transparent; border:0px; outline:0px;}

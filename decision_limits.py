@@ -22,10 +22,11 @@ class DecisionBudget:
     """Reserve each attempt before sending it. No keys or transcript data are stored."""
 
     def __init__(self, tpm: int = DEFAULT_TPM, rpm: int = DEFAULT_RPM, path: Path = USAGE_DB,
-                 *, rpd: int = DEFAULT_RPD, wait=None, retry_wait=None):
+                 *, rpd: int = DEFAULT_RPD, wait=None, retry_wait=None, label="Decisions"):
         if min(tpm, rpm, rpd) <= 0:
             raise ValueError("TPM, RPM and RPD must be positive.")
         self.tpm, self.rpm, self.rpd, self.path = tpm, rpm, rpd, path
+        self.label = label
         self.wait = wait or time.sleep
         self.retry_wait = retry_wait or self.wait
 
@@ -45,7 +46,7 @@ class DecisionBudget:
                 db.execute("DELETE FROM daily WHERE day < ?", (today,))
                 daily = db.execute("SELECT attempts FROM daily WHERE day=?", (today,)).fetchone()
                 if daily and daily[0] >= self.rpd:
-                    raise RuntimeError("Decisions daily request limit reached. Resume scoring after midnight Pacific.")
+                    raise RuntimeError(f"{self.label} daily request limit reached. Resume after midnight Pacific.")
                 db.execute("DELETE FROM requests WHERE expires <= ? AND blocked_until <= ?", (now, now))
                 count, used, oldest, blocked = db.execute(
                     "SELECT COUNT(*), COALESCE(SUM(tokens),0), MIN(expires), "
@@ -60,7 +61,7 @@ class DecisionBudget:
                     return db.execute("INSERT INTO requests(expires,tokens) VALUES(?,?)",
                                       (now + WINDOW, estimate)).lastrowid
                 delay = ready - now
-            print(f"Waiting {delay:.1f}s for Decisions quota ({used:,} tokens, {count} requests).",
+            print(f"Waiting {delay:.1f}s for {self.label} quota ({used:,} tokens, {count} requests).",
                   flush=True)
             self.wait(delay)
 

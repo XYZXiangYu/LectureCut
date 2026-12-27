@@ -167,6 +167,8 @@ class ProjectDialog(QDialog):
              "Set up an edit  →", False),
             ("Transcribe", "captions", "Get copy-ready text and subtitles from audio or video. Create an edit later.",
              "Set up transcription  →", True),
+            ("Match slides", "slides", "Sync one or more PDF decks with a video. Review and correct slide changes offline.",
+             "Choose video and PDFs  →", None),
         ):
             card = QPushButton(objectName="workflow")
             card.setAccessibleName(title)
@@ -190,6 +192,14 @@ class ProjectDialog(QDialog):
         outer.addLayout(bottom)
 
     def configure(self, only):
+        if only is None:
+            from slide_setup import NewSlidesDialog
+            dialog = NewSlidesDialog(self, self.video)
+            if dialog.exec():
+                self.timeline = dialog.project
+                self.accept()
+            dialog.deleteLater()
+            return
         dialog = NewVideoDialog(self, self.video, transcript_only=only)
         if dialog.exec():
             self.timeline, self.processed = dialog.timeline, dialog.processed

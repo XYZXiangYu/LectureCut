@@ -4,6 +4,10 @@ Lecture Cut runs on your computer. The maintainer receives no telemetry, keys, r
 
 ## Local editing
 
+**Match slides** decodes the video and renders PDF pages locally. It uses no cloud service or API key. A slide project links the original inputs in place. The file `slide_alignment.json` beside the project records video and PDF checksums, PDF paths and page ranges, an optional presentation area, time intervals, scores and corrections. It contains no rendered page images or video frames. Keep it private along with the project.
+
+**Explanations** matches the original transcript to slides locally, including speech removed from an edit. PDF text is cached in memory. The file `explanations.json` in the project folder contains word ranges, page assignments, related pages, review decisions, source checksums and the path of any linked transcript. It references the original words. Keep the sources and both alignment files together when backing up the project. Choosing **Copy text** places the selected page transcript on the system clipboard.
+
 After setup, you can import a matching saved transcript and choose **Silence only** or **Use saved scores**. Detection, review, threshold changes, playback and export work locally. These actions require no Gemini key. Starting a new cloud job is a separate choice.
 
 The desktop player stores the full path of the last successfully opened timeline in your local user settings. Opening another project replaces that path. The player also keeps a separate playback position for each project in the same settings, keyed by a hash of the timeline path and recording checksum. Moving or renaming the timeline starts a new position history. Positions stay on this computer and are excluded from timeline files and exports.
@@ -13,6 +17,16 @@ Your project may contain the original path and checksum, full transcript (includ
 New desktop projects move the original video into the project folder by default. Check whether that folder is shared or synced before processing. Uncheck **Move the original video** to keep it at its current location. Back up the recording before deleting a project folder.
 
 **Transcribe** saves the complete recording's text and captions locally. **Create edit** reuses the saved transcription and preserves those originals. **Copy full transcript** places all speech on the system clipboard, including passages hidden by search or removed from the edit. Check clipboard history and sync settings before copying sensitive material.
+
+## Slide notes
+
+The local reader and prompt preview make no API requests. The project file `annotations.json` contains generated notes, citations, PDF text targets, review history and request metadata. Invalid API replies can be saved as `notes-reply-*.txt`. Protect these files and any copies. Keep your original transcript and linked PDFs with the project.
+
+**Copy prompt** puts the selected original speech, surrounding context, PDF text, target labels and any drafts under review on the system clipboard. Speaker IDs are replaced with anonymous labels. The actual words may still identify people. No images or credentials are added. Pasting into an external chat shares this information with that service. Check clipboard history, sync and that service's data policies.
+
+**Use an API** sends the selected material directly to the chosen provider and optionally includes images of the matched pages. No recording or complete PDF file is sent by this feature. Only share material you are allowed to upload, including cut passages. Provider retention and billing rules apply. See [Google](https://ai.google.dev/gemini-api/terms), [Anthropic](https://privacy.claude.com/) and [OpenAI](https://developers.openai.com/api/docs/guides/your-data).
+
+Use the selected provider's **API key…** button to clear or forget a key. The player checks a session override, the provider's environment variable, an optional Windows credential and then the plaintext project `.env`. Claude uses `ANTHROPIC_API_KEY` and `LectureCut/Anthropic`. OpenAI uses `OPENAI_API_KEY` and `LectureCut/OpenAI`. The CLI uses the environment and `.env` only. These keys are excluded from project settings and media subprocess environments.
 
 ## Optional Google Gemini requests
 

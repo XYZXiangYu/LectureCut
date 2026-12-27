@@ -20,6 +20,7 @@ lecture_edit/
 * - transcript*/
 *.json
 *.jsonl
+notes-reply-*.txt
 *.sqlite*
 *.db
 *.log

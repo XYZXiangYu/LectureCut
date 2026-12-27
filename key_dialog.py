@@ -7,10 +7,13 @@ from PySide6.QtWidgets import (
     QTabWidget, QVBoxLayout, QWidget,
 )
 
-from gemini_keys import desktop_keys, environment_key
+from gemini_keys import ENV_NAMES, PROVIDERS, desktop_keys, environment_key, provider_keys
 from player_widgets import MINT, STYLE, button, icon
 
 STUDIO = "https://aistudio.google.com/apikey"
+PORTALS = {"gemini": ("Google AI Studio", STUDIO),
+           "claude": ("Claude Console", "https://platform.claude.com/settings/keys"),
+           "openai": ("OpenAI Platform", "https://platform.openai.com/api-keys")}
 TERMS = "https://aistudio.google.com/docs/terms"
 PRIVACY = "https://aistudio.google.com/docs/interactions-overview#data-storage-retention"
 
@@ -46,7 +49,9 @@ class KeyDialog(QDialog):
     def __init__(self, parent=None, *, store=desktop_keys):
         super().__init__(parent)
         self.store = store
-        self.setWindowTitle("Gemini API key · Lecture Cut")
+        name = PROVIDERS[store.provider]
+        self.variable = ENV_NAMES[store.provider]
+        self.setWindowTitle(f"{name} API key · Lecture Cut")
         self.setWindowIcon(icon("key", MINT))
         self.setStyleSheet(STYLE + """
             QDialog {background:#101318;}
@@ -59,7 +64,7 @@ class KeyDialog(QDialog):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(20, 18, 20, 18)
         outer.setSpacing(12)
-        outer.addWidget(note("Gemini API key", "brand"))
+        outer.addWidget(note(f"{name} API key", "brand"))
         self.tabs = QTabWidget()
         outer.addWidget(self.tabs)
         main = self.page("Your key")
@@ -67,21 +72,21 @@ class KeyDialog(QDialog):
         main.addWidget(self.source)
         main.addWidget(note("Use a dedicated key for your own eligible professional or business project. "
                             "Never use a classmate’s key or share your key with the maintainer."))
-        self.field = QLineEdit(placeholderText="Paste your Gemini API key")
+        self.field = QLineEdit(placeholderText=f"Paste your {name} API key")
         self.field.setEchoMode(QLineEdit.Password)
-        self.field.setAccessibleName("New Gemini API key")
+        self.field.setAccessibleName(f"New {name} API key")
         self.field.setInputMethodHints(Qt.ImhSensitiveData | Qt.ImhNoPredictiveText | Qt.ImhHiddenText)
         self.field.setDragEnabled(False)
         main.addWidget(self.field)
         self.remember = QCheckBox("Remember on this PC in Windows Credential Manager")
-        self.remember.setVisible(store.can_remember and not environment_key())
+        self.remember.setVisible(store.can_remember and not environment_key(store.provider))
         main.addWidget(self.remember)
-        if environment_key():
-            main.addWidget(note("The player and CLI already use GEMINI_API_KEY. Paste a key here only to "
+        if environment_key(store.provider):
+            main.addWidget(note(f"The player and CLI already use {self.variable}. Paste a key here only to "
                                 "override it for this player session. Your environment stays unchanged."))
         else:
             main.addWidget(note("A session key lasts until you clear it or exit. For both the player and CLI, "
-                                "set GEMINI_API_KEY before starting the app."))
+                                f"set {self.variable} before starting the app."))
             if store.can_remember:
                 main.addWidget(note("Leave Remember unchecked on shared computers. Other programs running as "
                                     "you may access saved Windows credentials."))
@@ -93,9 +98,25 @@ class KeyDialog(QDialog):
         main.addWidget(self.apply_btn)
         self.remove = button("Forget key", self.forget)
         main.addWidget(self.remove)
-        main.addWidget(note("Removing a local key does not revoke it at Google. You can revoke or replace it in AI Studio."))
+        portal, url = PORTALS[store.provider]
+        main.addWidget(note(f"You can revoke or replace your key in {portal}."))
+        if store.provider != "gemini":
+            main.addWidget(note("API charges may apply separately from your chat subscription. "
+                                "Use an API key from the provider. Keep browser sign-ins, passwords and "
+                                "session tokens out of this field. This key is only used for annotations."))
         main.addStretch()
 
+        if store.provider == "gemini":
+            self.google_guide()
+        row = QHBoxLayout()
+        row.addWidget(button("Open " + portal, lambda: QDesktopServices.openUrl(QUrl(url)), "open"))
+        row.addStretch()
+        row.addWidget(button("Close", self.reject))
+        outer.addLayout(row)
+        self.resize(620, 550)
+        self.refresh()
+
+    def google_guide(self):
         guide = self.page("Creation guide")
         guide_step(guide, "1   Open API keys", "In the bottom-left toolbar, select the key icon. "
                    "The AI Studio button below goes straight to the keys page.",
@@ -116,7 +137,7 @@ class KeyDialog(QDialog):
              "in supported regions. Consumer use is excluded. Apps directed at or likely to be used by minors "
              "are excluded. Offering an API client in the EEA, UK or Switzerland requires paid services."),
             ("What leaves the computer", "Cloud transcription sends extracted audio and optional language settings. "
-             "Gemini Decision 2 receives transcript text. Requests go directly to Google using your key. "
+             "Scoring sends transcript text. Notes can send transcript text, drafts and slide images. "
              "Only upload material you have permission to process. No key is required for offline editing."),
             ("What Google can retain", "Unpaid services may involve human review and model improvement. "
              "Keep sensitive, personal and confidential material out of unpaid requests. Background transcription "
@@ -134,14 +155,6 @@ class KeyDialog(QDialog):
         privacy.addLayout(links)
         privacy.addStretch()
 
-        row = QHBoxLayout()
-        row.addWidget(button("Open Google AI Studio", lambda: QDesktopServices.openUrl(QUrl(STUDIO)), "open"))
-        row.addStretch()
-        row.addWidget(button("Close", self.reject))
-        outer.addLayout(row)
-        self.resize(620, 550)
-        self.refresh()
-
     def page(self, name):
         w = QWidget()
         layout = QVBoxLayout(w)
@@ -155,7 +168,7 @@ class KeyDialog(QDialog):
             self.active = self.store.current()[1]
         except RuntimeError as exc:
             self.active = str(exc)
-        self.source.setText("Using GEMINI_API_KEY from the environment" if self.active == "Environment"
+        self.source.setText(f"Using {self.variable} from the environment" if self.active == "Environment"
                             else self.active)
         self.remove.setVisible(self.active in ("This session", "Windows Credential Manager"))
         self.remove.setText("Clear session key" if self.active == "This session" else "Forget saved Windows key")
@@ -187,8 +200,8 @@ class KeyDialog(QDialog):
         super().done(result)
 
 
-def manage_key(parent):
-    dialog = KeyDialog(parent)
+def manage_key(parent, provider="gemini"):
+    dialog = KeyDialog(parent, store=provider_keys[provider])
     accepted = dialog.exec()
     dialog.deleteLater()
     return accepted

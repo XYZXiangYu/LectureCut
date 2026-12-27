@@ -35,6 +35,63 @@ For both **Edit video** and **Transcribe**, selecting `Lecture 01.mp4` suggests 
 
 Uncheck the box if an existing project or another app relies on the current video path. Audio-only files stay in place. Creating an edit from a video transcript keeps the video where you put it. When linking a video to an audio transcript, you can choose whether to move the newly selected video. Opening an existing project never moves its files.
 
+## Match slides to a video
+
+1. In **New project**, choose **Match slides**. Select a video, one or more PDF files and a new or empty project folder. Click **Create project**. Silent videos work too. To use an existing video project, open **Slides → Add PDFs**.
+2. Leave the entire deck selected even if the lecture starts halfway through. The matcher can skip pages, jump backward and switch between PDFs in any order. If you know the material covered, **PDFs** lets you limit the first and last eligible page of each file. Use the PDF page position starting at 1, which can differ from printed slide numbers.
+3. Click **Match video**. The scan runs locally against the original video without using speech or an API key. If the presentation is small or off-center, pause on a clear frame, choose **Area**, drag around the slide and run **Match video** again. The area applies to the whole recording. Choose **Use automatic detection** to reset it. Cancelling leaves the last completed match intact.
+4. Click a row or the slide bar below the video to seek. The slide bar always uses original time. A visit inside a removed section can open the **Original** view. **Follow video** keeps the PDF in sync with playback. Browse with the page arrows, page number or PDF selector, then use **Visits** to jump to any occurrence of that page. Click the preview to enlarge it.
+5. Use **Next review** to cycle through amber intervals. These include unknown slides, weak or visually similar matches, partial animations and visits shorter than two seconds. A score measures visual similarity. It is not a calibrated probability. Look at the actual video when deciding between similar pages.
+
+### Correct a match
+
+- **Confirm** applies the displayed PDF page to the entire selected interval. **Set from here** splits the interval at the playhead and applies the page until the next boundary.
+- Use **•••** for a segment with no slide, to merge a spurious interval into the previous one, or to unlock a correction for rematching. Violet marks indicate changes saved by hand. To exclude a page used by a locked interval, first unlock or reassign that interval.
+- You can also mark pages before running the first scan. Each such marker stops at the next manual or detected change. Later scans preserve the exact confirmed intervals. Changes save automatically to `slide_alignment.json` alongside the project. Reopen `project.json` or `timeline.json` to continue. Add a moved PDF again to relink the same file.
+- In **Slides**, **Alt+G** focuses the page field. Enter a page and press **Enter** to preview or **Alt+Enter** to confirm. **Alt+Left** and **Alt+Right** assign the previous or next PDF page from the current time. **Alt+B** marks no slide from here. **Alt+Down** jumps to the next review. **Ctrl+Z** and **Ctrl+Y** undo and redo slide changes independently of timeline edits.
+
+The scan samples four times per second and requires two consecutive samples for a change. Very short flashes may be missed. Identical pages, animations, writing over the slides and camera views can be ambiguous. A page match describes what was visible on screen. Slide matching leaves transcripts, video edits and exports unchanged.
+
+## Match the transcript to slides
+
+Use **Slides** to correct which page is visible. Use **Explanations** to correct which page the speaker is discussing. For example, the professor might advance to a diagram while finishing a definition from the previous page. You can keep that sentence with the definition and link the diagram as a related page.
+
+1. Open a video project and [match its slides](#match-slides-to-a-video). At least one slide visit is required. Manual slide markers work too.
+2. Select **Explanations**. A transcribed or edited video already has timed words. For a slide-only project, click **Link timed transcript** and select a matching LectureCut `project.json`, `timeline.json` or word-timed `raw.json`. Keep that file in place. A project or timeline includes a recording checksum. When using raw words, check that they refer to the same recording and start time.
+3. Click **Match transcript**. Local matching uses the original word times, including speech removed from the edit. The player separates sentences, speaker changes and clauses, compares the words with text from the PDF pages, and checks whether a thought continues or introduces another topic. Briefly visible pages receive less weight. This works offline with no model download.
+4. Choose **Next review** or the **Needs review** filter to inspect uncertain passages. The PDF preview shows the primary assignment. **On screen** lists the visible pages during the passage. Click the preview to enlarge it, or use **•••** to view another relevant page. **Play passage** plays the original excerpt, including material removed from the edit. Press **Esc** to return early.
+5. Choose a PDF page in the filter to see every visit in chronological order. The list includes passages linked as **Related**. **Page text** shows only words primarily assigned to that page and lets you copy them. Choose **General discussion** for passages that belong to no particular slide.
+
+### Correct an explanation
+
+- **Assign…** lets you choose any eligible page of any linked PDF and check additional related pages. Related links never create extra copies of the original words. The **•••** menu also offers quick reassignment to another visible page.
+- **Split…** starts a second passage at the chosen word. Use **••• → Move boundary with next passage…** to adjust where two adjacent passages meet. Review both text previews before saving. Splitting or moving a boundary locks both resulting passages.
+- **Confirm** locks a passage. **Unlock** makes it eligible for the next **Rematch**. If the visual visits, page ranges or word times change, rematch to update automatic assignments. You may need to restore a removed PDF, reassign a passage or unlock it first.
+- The player saves `explanations.json` automatically. **Ctrl+Z** and **Ctrl+Y** undo and redo changes in the active panel. **Alt+Down** jumps to the next review. **Alt+Enter** confirms or unlocks the selected passage. Reopen `project.json` or `timeline.json` to continue.
+
+Each original word has exactly one primary assignment, including unassigned discussion. This preserves the supplied transcript, including transcription errors. Matching uses page text, timing and local rules for transitions, with language cues mainly in English and some Italian. Image-only pages rely more heavily on timing and words repeated during the lecture. Similar diagrams, references to older topics and mistimed words can require manual correction.
+
+## Make slide notes
+
+After matching the transcript, open **Explanations → Slide notes**. Review uncertain assignments first. The reader works locally even before you create notes. Each original word stays in its source transcript. Generated notes link back to the original passages, including speech removed from an edit. A complete set of citations can still contain mistakes or leave out details.
+
+### Use your own chat assistant
+
+1. In **Copy & paste**, choose **Copy prompt**. Check [what is included](PRIVACY.md#slide-notes) before sharing. Paste into a fresh conversation with your chosen assistant. This needs no Lecture Cut API key.
+2. Copy the full answer and choose **Paste response**. Check the preview and click **Save and continue**. If the answer fails validation, use **Copy fix request** in the same conversation and paste the corrected answer. **Clear** discards only the unsaved reply.
+3. Use **One page at a time** if the chat cuts off replies, or **Large batches** for long-context assistants. Copy a new prompt after changing size. A very long page may have several parts. Complete the draft batches and then use fresh chats for the verification batches.
+4. In **Read notes**, choose a page and a note. Click the slide to enlarge it. **Show every source passage** includes the original speech in **Copy text**. **Find in transcript** returns to the first cited passage for playback or reassignment.
+
+### Automate with an API
+
+Under **Use an API**, choose a provider and open **API key…**. Use a personal developer API key for that service. Claude and OpenAI support separate draft and review model IDs. Choose a model with structured JSON support and image input if enabled. A chat subscription and API billing are separate. Check the proposed call count, page image setting and call limit. Authorize the upload only when ready.
+
+Gemini uses Helium for drafts and Hydrogen for review. Enable **Combine pages** to try one request per pass. The plan can split further once draft lengths are known. Small batches reduce the work lost to a failed request. The local allowance per model is four requests and 190,000 estimated input tokens per 62 seconds and 20 attempts per Pacific day. Other apps can consume the same project quota. Check [your actual limits](https://aistudio.google.com/rate-limit) and billing first.
+
+Saved batches resume from `annotations.json`. Changes to a page's transcript, assignment or context may require new notes. Stop after the current request or reopen later. A failed request never switches providers. If a response fails validation, inspect the indicated `notes-reply-*.txt` file and paste a corrected answer for the matching batch. Keep these files private.
+
+The CLI accepts a matched project or timeline. Use `python annotations.py project.json` for offline coverage, `--show` for notes with original passages, `--prompt` for the next text prompt and `--reply answer.txt` to import. Keep `--single` or `--large` consistent between prompt and reply. API jobs require `--provider gemini`, `--provider claude` or `--provider openai` together with `--allow-upload`. Options include `--max-calls`, `--drafts-only`, `--text-only`, `--large` for Gemini and `--model` or `--review-model` for Claude or OpenAI.
+
 ## Transcribe audio or video
 
 1. Launch **Lecture Cut.cmd**. From the player, click **New project** or press **Ctrl+N**. Choose **Transcribe**.
@@ -62,7 +119,7 @@ If processing stops, reopen `project.json` and use **Create edit** with the same
 
 ## Start a new video in Lecture Cut
 
-Open **Lecture Cut.cmd** and choose **Edit video**. Press **Ctrl+N** from the player to see both workflows. You can also drag a video onto the launcher. Choose a recording and a new or empty project folder. The suggested folder sits beside the video and gets a unique name so an existing edit stays intact.
+Open **Lecture Cut.cmd** and choose **Edit video**. Press **Ctrl+N** from the player to see all workflows. You can also drag a video onto the launcher. Choose a recording and a new or empty project folder. The suggested folder sits beside the video and gets a unique name so an existing edit stays intact.
 
 1. In **Transcript**, use Gemini Transcribe 1 or select a matching saved `raw.json`. Set an optional language hint and time correction. Audio from the selected video normally uses 0 ms. Speaker detection limits chunks to 15 minutes.
 2. In **Cuts**, choose **Remove** (default) or **Speed up** for silences. Set a multiplier from 1× to 32×. At 4×, an eight-second gap after padding takes two seconds. Speech padding stays at normal speed. Set minimum silence and the Silero sensitivity threshold. Choose Gemini Decision 2, a matching `decisions.json`, or **Silence only**. The default confidence threshold for **AI speech cuts** is 0.95.
@@ -98,7 +155,7 @@ Ctrl+F searches text, times, cut IDs and reasons. C toggles captions, M toggles 
 ### Reopen a saved timeline
 
 1. Press **Ctrl+O** or click **Open** in the player. Playback pauses and the file picker opens in the current timeline’s folder.
-2. Browse to the project folder and select `timeline.json` (for example, `lecture_edit/timeline.json`) or `project.json` for a project started with **Transcribe**. The `raw.json` file is a transcript input. Use **New project** to process a new recording.
+2. Browse to the project folder and select `timeline.json` (for example, `lecture_edit/timeline.json`) or `project.json` for a project started with **Transcribe** or **Match slides**. The `raw.json` file is a transcript input. Use **New project** to process a new recording.
 3. If the current timeline has unsaved edits, choose **Save** to keep them before switching, **Discard** to switch without saving, or **Cancel** to stay in the current project.
 
 The project opens paused in **Edited** at the saved point in the original recording. If that point falls inside a removed passage, playback resumes at the next kept frame. Closing during a **Play edit** or **Play original** excerpt preserves your position before the excerpt. New projects and projects played to the end start at the beginning.
