@@ -4,6 +4,10 @@ Lecture Cut runs on your computer. The maintainer receives no telemetry, keys, r
 
 ## Local editing
 
+**Match slides** decodes the video and renders PDF pages locally. It uses no cloud service or API key. A slide project links the original inputs in place. The file `slide_alignment.json` beside the project records video and PDF checksums, PDF paths and page ranges, an optional presentation area, time intervals, scores and corrections. It contains no rendered page images or video frames. Keep it private along with the project.
+
+**Explanations** matches the original transcript to slides locally, including speech removed from an edit. PDF text is cached in memory. The file `explanations.json` in the project folder contains word ranges, page assignments, related pages, review decisions, source checksums and the path of any linked transcript. It references the original words. Keep the sources and both alignment files together when backing up the project. Choosing **Copy text** places the selected page transcript on the system clipboard.
+
 After setup, you can import a matching saved transcript and choose **Silence only** or **Use saved scores**. Detection, review, threshold changes, playback and export work locally. These actions require no Gemini key. Starting a new cloud job is a separate choice.
 
 The desktop player stores the full path of the last successfully opened timeline in your local user settings. Opening another project replaces that path. The player also keeps a separate playback position for each project in the same settings, keyed by a hash of the timeline path and recording checksum. Moving or renaming the timeline starts a new position history. Positions stay on this computer and are excluded from timeline files and exports.
