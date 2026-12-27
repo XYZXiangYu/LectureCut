@@ -41,9 +41,17 @@ The baseline used the 31 discussed pages of a 162-page deck, with 9,225 transcri
 - The second pass removed one slide-only inference from an unfinished remark on page 46. It left a next-week exercise tagged as an exam on page 52. Forty passage assignments still carry review flags, including a disputed transition from page 62 to 63. Transcription accuracy was not remeasured.
 - The comparison used four Codex subagents with the same six text-only excerpts, then independent reviewers on 12 planted errors and nine controls. Terra corrected all 12 on its first try with no extra edits. Sol and Astra also corrected all 12 and each edited six controls. Luna's draft dropped one self-correction and its review needed two repair prompts before it passed and fixed all 12. This is a small trial. No paid OpenAI or Anthropic call was made.
 
+## Whole-lecture comparison
+
+The follow-up used the same 31 page images and all 868 passages in one Helium request, then one Hydrogen review. The draft used 56,857 input and 9,714 output tokens. Review used 64,694 input and 223 output tokens, proposing no replacements. Both runs together used seven Helium and eight Hydrogen attempts, including the failed baseline request. The 250,000 input tokens per minute are a throughput allowance, separate from the [Helium context window](https://aistudio.google.com/docs/models/gemini-helium) and [Hydrogen context window](https://aistudio.google.com/docs/models/gemini-4-hydrogen).
+
+The 73 notes cited all 9,225 words. On the same checklist I rated 100 details full, ten partial and one missing. The larger pass lost the right-to-left self-correction and a separate subtree example on page 52. It omitted a worked action example on page 57. Retain the smaller default batches for fidelity. **Combine pages** or `--large` offers the lower-call option. Keep lectures separate to avoid cross-lecture references and simplify retries.
+
+Local files under `build/slides` include `Study notes.html`, `Note checks.csv`, `Transcript with notes.txt`, `Whole lecture notes.txt` and the separate `whole_LectureCut` project. The complete suite passed 112 tests. A desktop replay imported all 12 baseline responses, rejected malformed replies and resumed after reopening. Headless Chrome checked all 868 displayed passages and loaded the local recording metadata.
+
 ## Handoff priorities
 
-1. Compare large and small requests using the same frozen checks. Include output length, timeouts, errors, remaining quota, corrections and unsupported claims. A high token allowance alone cannot establish fidelity.
+1. Investigate targeted review of self-corrections, conditional statements and worked examples. Test whether a focused extra pass can recover those details while keeping the request count low.
 2. Repeat on another lecture with multiple PDFs, math, returns, ambiguous speech and a second language. Include an independent human assessment of omissions and PDF targets.
 3. Exercise Claude and OpenAI with authorized test accounts before claiming live support. Their request formats are covered by mocked tests. Recheck [provider pricing](https://developers.openai.com/api/docs/pricing) and [Gemini limits](https://ai.google.dev/gemini-api/docs/rate-limits) before publishing.
 4. Editorial controls and a polished PDF export remain future work. Preserve source access, versioned corrections and separate coverage and meaning checks.
