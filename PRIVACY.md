@@ -4,6 +4,10 @@ Lecture Cut runs on your computer. The maintainer receives no telemetry, keys, r
 
 ## Local editing
 
+**Match slides** decodes the video and renders PDF pages locally. Slide matching needs no API key. If you also choose Gemini transcription, the app requests permission to send extracted audio while the video scan runs locally. New slide projects move the video into the project folder by default and link PDFs in place. The file `slide_alignment.json` beside the project records video and PDF checksums, PDF paths and page ranges, an optional presentation area, time intervals, scores and corrections. It contains no rendered page images or video frames. Keep it private along with the project.
+
+**Explanations** matches the original transcript to slides locally, including speech removed from an edit. PDF text is cached in memory. The file `explanations.json` in the project folder contains word ranges, page assignments, related pages, review decisions, source checksums and the path of any linked transcript. It references the original words. Keep the sources and both alignment files together when backing up the project. Choosing **Copy text** places the selected page transcript on the system clipboard.
+
 After setup, you can import a matching saved transcript and choose **Silence only** or **Use saved scores**. Detection, review, threshold changes, playback and export work locally. These actions require no Gemini key. Starting a new cloud job is a separate choice.
 
 The desktop player stores the full path of the last successfully opened timeline in your local user settings. Opening another project replaces that path. The player also keeps a separate playback position for each project in the same settings, keyed by a hash of the timeline path and recording checksum. Moving or renaming the timeline starts a new position history. Positions stay on this computer and are excluded from timeline files and exports.
@@ -13,6 +17,8 @@ Your project may contain the original path and checksum, full transcript (includ
 New desktop projects move the original video into the project folder by default. Check whether that folder is shared or synced before processing. Uncheck **Move the original video** to keep it at its current location. Back up the recording before deleting a project folder.
 
 **Transcribe** saves the complete recording's text and captions locally. **Create edit** reuses the saved transcription and preserves those originals. **Copy full transcript** places all speech on the system clipboard, including passages hidden by search or removed from the edit. Check clipboard history and sync settings before copying sensitive material.
+
+**Study slides** reads saved annotations locally. Personal notes and pin positions are stored in `study_notes.json` beside the project, without changing your PDF. Keep this file private with your transcript.
 
 ## Optional Google Gemini requests
 
@@ -27,11 +33,12 @@ Only send material you have the right to process and share with Google. Check un
 
 Use a dedicated [Gemini API key](https://aistudio.google.com/docs/api-key#security) restricted to the Generative Language API. Monitor quota and billing. Never share keys, include a developer key in a release or paste a key into a bug report. Revoke a leaked key immediately in [AI Studio](https://aistudio.google.com/apikey). Clearing a local key does not revoke it.
 
-The player uses a session key first, then `GEMINI_API_KEY` from the environment, then its optional saved Windows credential, then `.env` beside the code. The CLI uses the environment and `.env` only. A pasted key stays in the player process unless you opt into saving it. The app passes the chosen key to the Google SDK separately from project settings. It removes Google API key variables from FFmpeg and ffprobe environments. Clear clipboard history after pasting sensitive values.
+**Save key** writes `GEMINI_API_KEY` in plain text to `.env` beside the app. Anyone with access to the file can read the key. Git ignores it, but copying or archiving the app folder may include it. Keep the file private and clear clipboard history after pasting sensitive values.
 
-- Use **Ctrl+K** to clear a session key or forget a saved key. Closing the player discards the session key. A running job can retain its copy until it finishes.
-- Other processes running as your Windows user may read [saved credentials](https://learn.microsoft.com/en-us/windows/win32/api/wincred/ns-wincred-credentialw). The saved entry is `LectureCut/GeminiDeveloperAPI` under Windows Credentials. You can remove it there even when an environment variable overrides it.
-- [Windows environment variables](https://learn.microsoft.com/en-us/windows/win32/procthread/environment-variables) normally pass to child processes. Prefer a temporary shell setting over a permanent user variable. The app leaves existing variables and plaintext `.env` files alone. Remove those separately to stop using them.
+- **Use for this session** keeps the key in memory until you clear it or close the player. A running job can retain its copy until it finishes.
+- Press **Ctrl+K** to clear a temporary key or remove the saved entry. The player checks the temporary key first, then `.env`, then the launch environment. The CLI checks the launch environment before `.env`. Removing a key can activate another source.
+- Lecture Cut leaves system settings and existing Windows Credential Manager entries untouched. You can remove the old `LectureCut/GeminiDeveloperAPI` entry in Windows Credentials.
+- The app passes the chosen key to the Google SDK separately from project settings. It removes Google API key variables from FFmpeg and ffprobe environments.
 
 ## Before distributing the project
 

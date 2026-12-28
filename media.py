@@ -41,12 +41,14 @@ def probe(path: Path) -> dict:
     return json.loads(result.stdout)
 
 
-def video_info(path: Path, *, allow_audio=False) -> dict:
+def video_info(path: Path, *, allow_audio=False, allow_silent=False) -> dict:
     info = probe(path)
     video = next((s for s in info["streams"] if s["codec_type"] == "video"
                   and not s["disposition"].get("attached_pic")), None)
     audio = next((s for s in info["streams"] if s["codec_type"] == "audio"), None)
-    if not audio or (not video and not allow_audio):
+    if allow_silent and not video:
+        raise ValueError("Slide matching needs a video stream.")
+    if (not audio and not allow_silent) or (not video and not allow_audio):
         raise ValueError("Editing needs a video with an audio stream.")
     fmt = info["format"]
     if not video:
@@ -59,8 +61,8 @@ def video_info(path: Path, *, allow_audio=False) -> dict:
     # FFmpeg subtracts the container start time unless -copyts is used.
     origin = float(fmt.get("start_time", 0))
     ends = [float(s.get("start_time", origin)) - origin + float(s["duration"])
-            for s in (video, audio) if "duration" in s]
-    duration = max(ends) if len(ends) == 2 else float(fmt["duration"])
+            for s in (video, audio) if s and "duration" in s]
+    duration = max(ends) if len(ends) == (2 if audio else 1) else float(fmt["duration"])
     if not math.isfinite(duration) or duration <= 0:
         raise ValueError("Invalid media duration.")
     for field in ("r_frame_rate", "avg_frame_rate"):
@@ -73,8 +75,8 @@ def video_info(path: Path, *, allow_audio=False) -> dict:
     else:
         raise ValueError("Could not determine a usable frame rate.")
     return dict(sha256=sha256(path), fps=str(fps), frames=math.ceil(round(duration * fps, 6)),
-                video_stream=video["index"], audio_stream=audio["index"],
-                channels=min(2, audio["channels"]))
+                video_stream=video["index"], audio_stream=audio["index"] if audio else None,
+                channels=min(2, audio["channels"]) if audio else 0)
 
 
 def run_ffmpeg(args, *, blocks=None, metric="out_time_us", on_update=None):

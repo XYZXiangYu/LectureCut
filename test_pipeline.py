@@ -74,6 +74,31 @@ class PipelineTests(unittest.TestCase):
         self.assertIn("full disk", warnings[0])
         self.assertFalse((self.folder / self.video.name).exists())
 
+    def test_add_transcription_to_existing_slide_project(self):
+        from media import video_info
+        from preview import ReviewSession
+        self.folder.mkdir()
+        project = self.folder / "project.json"
+        info = dict(video_info(self.video), path=str(self.video))
+        save_json(project, dict(version=1, stage="slides", source=info, cuts=[], words=[]))
+        opts = replace(self.options, transcript_only=True, move_video=False,
+                       slide_project_digest=sha256(project))
+        with patch("pipeline._transcribe", side_effect=lambda *a: shutil.copyfile(self.raw, a[2])) as upload:
+            with self.assertRaisesRegex(ValueError, "changed"):
+                process_video(replace(opts, slide_project_digest="stale"), self.report, api_key="test")
+            text = self.folder / "transcript.txt"
+            text.write_text("existing", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "already has transcript"):
+                process_video(opts, self.report, api_key="test")
+            self.assertEqual(text.read_text(encoding="utf-8"), "existing")
+            text.unlink()
+            upload.assert_not_called()
+            self.assertEqual(process_video(opts, self.report, api_key="test"), project)
+            upload.assert_called_once()
+            session = ReviewSession(project)
+            self.assertEqual(session.data["stage"], "transcript")
+            self.assertEqual(session.source, self.video)
+
     def test_transcribe_then_upgrade_without_second_upload(self):
         from preview import ReviewSession
         opts = replace(self.options, transcript_only=True, semantic=True)
@@ -161,7 +186,10 @@ class PipelineTests(unittest.TestCase):
         app = QApplication.instance() or QApplication([])
         chooser = ProjectDialog(video=self.video)
         cards = chooser.findChildren(QPushButton, "workflow")
-        self.assertEqual([c.accessibleName() for c in cards], ["Edit video", "Transcribe"])
+        self.assertEqual([c.accessibleName() for c in cards], ["Edit video", "Transcribe", "Match slides"])
+        with patch("slide_setup.NewSlidesDialog.exec", return_value=0) as slides:
+            cards[2].click()
+            slides.assert_called_once()
         with patch("new_video.NewVideoDialog.exec", return_value=0):
             cards[1].click()
         d = NewVideoDialog(video=self.video, transcript_only=True)

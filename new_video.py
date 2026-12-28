@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 from gemini_keys import desktop_keys, safe_error
 from key_dialog import manage_key
 from pipeline import VideoSettings, process_video, suggested_folder
-from player_widgets import MINT, STYLE, button, icon, stamp
+from player_widgets import MINT, STYLE, button, icon, move_video_option, stamp
 
 VIDEO_FILTER = "Videos (*.mp4 *.mkv *.mov *.webm *.avi *.m4v *.ts *.wmv *.mxf);;All files (*)"
 MEDIA_FILTER = "Recordings (*.mp4 *.mkv *.mov *.webm *.avi *.m4v *.ts *.wmv *.mxf *.mp3 *.wav *.flac *.m4a *.aac *.ogg *.opus);;All files (*)"
@@ -145,6 +145,7 @@ class ProjectDialog(QDialog):
         self.video = video
         self.timeline = None
         self.processed = False
+        self.transcribe_slides = False
         self.setWindowTitle("New project · Lecture Cut")
         self.setWindowIcon(icon("logo", MINT))
         self.setStyleSheet(STYLE + """
@@ -167,6 +168,8 @@ class ProjectDialog(QDialog):
              "Set up an edit  →", False),
             ("Transcribe", "captions", "Get copy-ready text and subtitles from audio or video. Create an edit later.",
              "Set up transcription  →", True),
+            ("Match slides", "slides", "Sync one or more PDF decks with a video. Review and correct slide changes offline.",
+             "Choose video and PDFs  →", None),
         ):
             card = QPushButton(objectName="workflow")
             card.setAccessibleName(title)
@@ -190,6 +193,15 @@ class ProjectDialog(QDialog):
         outer.addLayout(bottom)
 
     def configure(self, only):
+        if only is None:
+            from slide_setup import NewSlidesDialog
+            dialog = NewSlidesDialog(self, self.video)
+            if dialog.exec():
+                self.timeline = dialog.project
+                self.transcribe_slides = dialog.transcribe.isChecked()
+                self.accept()
+            dialog.deleteLater()
+            return
         dialog = NewVideoDialog(self, self.video, transcript_only=only)
         if dialog.exec():
             self.timeline, self.processed = dialog.timeline, dialog.processed
@@ -204,8 +216,9 @@ class ProjectDialog(QDialog):
 
 
 class NewVideoDialog(QDialog):
-    def __init__(self, parent=None, video=None, *, transcript_only=False, upgrade=None):
+    def __init__(self, parent=None, video=None, *, transcript_only=False, upgrade=None, slide_session=None):
         super().__init__(parent)
+        self.slide_session = slide_session
         self.transcript_only = transcript_only
         self.upgrade = upgrade
         title = "Create edit" if upgrade else "Transcribe" if transcript_only else "Edit video"
@@ -251,11 +264,11 @@ class NewVideoDialog(QDialog):
         self.folder_picker = horizontal(self.folder, button("Browse", self.pick_folder))
         files.addRow("Recording" if transcript_only else "Video", self.video_picker)
         files.addRow("Project folder", self.folder_picker)
-        self.move_video = QCheckBox("Move the original video into this folder after processing")
-        self.move_video.setToolTip("Leave unchecked if other projects need the original path. Audio files stay in place.")
-        if not upgrade or upgrade.data["source"]["video_stream"] is None:
-            self.move_video.setChecked(True)
+        self.move_video = move_video_option()
+        if not slide_session and (not upgrade or upgrade.data["source"]["video_stream"] is None):
             files.addRow("", self.move_video)
+        else:
+            self.move_video.setChecked(False)
         form.addLayout(files)
         self.tabs = QTabWidget()
         form.addWidget(self.tabs)
@@ -370,6 +383,13 @@ class NewVideoDialog(QDialog):
         self.refresh()
         if video:
             self.set_video(video)
+        if slide_session:
+            self.video.setText(str(slide_session.source))
+            self.folder.setText(str(slide_session.path.parent))
+            self.video_picker.setEnabled(False)
+            self.folder_picker.setEnabled(False)
+            self.start.setText("Add transcript")
+            files.addRow(hint("Keeps your video and slide corrections. Matched slides will be linked to the transcript automatically."))
         self.resize(655, self.sizeHint().height())
 
     def page(self, name):
@@ -453,6 +473,7 @@ class NewVideoDialog(QDialog):
         saved = self.transcript.currentIndex() == 1
         return VideoSettings(
             transcript_only=self.transcript_only, upgrade=bool(self.upgrade),
+            slide_project_digest=self.slide_session.digest if self.slide_session else "",
             move_video=self.move_video.isChecked(),
             video=required(self.video, "a recording"), folder=required(self.folder, "a project folder"),
             raw=required(self.raw, "a saved transcript") if saved else None,
@@ -525,7 +546,7 @@ class NewVideoDialog(QDialog):
         job.deleteLater()
         if job.result:
             if job.warning:
-                QMessageBox.warning(self, "Video location", job.warning)
+                QMessageBox.warning(self, "Project saved", job.warning)
             self.timeline = job.result
             self.processed = True
             self.accept()

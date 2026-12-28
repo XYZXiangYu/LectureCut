@@ -134,6 +134,15 @@ class ReviewSession:
         self.digest = sha256(self.path)
         self.data = load_timeline(self.path)
         self.source = (self.path.parent / self.data["source"]["path"]).resolve()
+        if self.data.get("stage") == "slides" and not self.source.is_file():
+            # A manually filed video may have lost a trailing dot in its stem.
+            # Keep opening read-only and require the original checksum below.
+            for name in (self.source.name, self.source.stem.rstrip(". ") + self.source.suffix):
+                local = self.path.parent / name
+                if local.is_file():
+                    self.source = local
+                    self.data["source"]["path"] = name
+                    break
         if not self.source.is_file() or sha256(self.source) != self.data["source"]["sha256"]:
             raise ValueError(f"Original video missing or changed. Check source.path in {self.path.name}.")
         self.cuts = {c["id"]: c for c in self.data["cuts"]}

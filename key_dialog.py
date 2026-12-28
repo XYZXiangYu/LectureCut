@@ -3,11 +3,11 @@
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
+    QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
     QTabWidget, QVBoxLayout, QWidget,
 )
 
-from gemini_keys import desktop_keys, environment_key
+from gemini_keys import desktop_keys
 from player_widgets import MINT, STYLE, button, icon
 
 STUDIO = "https://aistudio.google.com/apikey"
@@ -73,25 +73,19 @@ class KeyDialog(QDialog):
         self.field.setInputMethodHints(Qt.ImhSensitiveData | Qt.ImhNoPredictiveText | Qt.ImhHiddenText)
         self.field.setDragEnabled(False)
         main.addWidget(self.field)
-        self.remember = QCheckBox("Remember on this PC in Windows Credential Manager")
-        self.remember.setVisible(store.can_remember and not environment_key())
-        main.addWidget(self.remember)
-        if environment_key():
-            main.addWidget(note("The player and CLI already use GEMINI_API_KEY. Paste a key here only to "
-                                "override it for this player session. Your environment stays unchanged."))
-        else:
-            main.addWidget(note("A session key lasts until you clear it or exit. For both the player and CLI, "
-                                "set GEMINI_API_KEY before starting the app."))
-            if store.can_remember:
-                main.addWidget(note("Leave Remember unchecked on shared computers. Other programs running as "
-                                    "you may access saved Windows credentials."))
-        self.apply_btn = button("Use for this session", self.apply, "key", style="primary", color="#10322d")
-        self.apply_btn.setEnabled(False)
-        self.field.textChanged.connect(lambda value: self.apply_btn.setEnabled(bool(value.strip())))
-        self.remember.toggled.connect(self.update_action)
-        self.field.returnPressed.connect(self.apply_btn.click)
-        main.addWidget(self.apply_btn)
-        self.remove = button("Forget key", self.forget)
+        main.addWidget(note("Save key remembers it for future launches in the .env file beside Lecture Cut. "
+                            "Anyone who can read that file can see the key. On a shared computer, "
+                            "choose Use for this session."))
+        actions = QHBoxLayout()
+        self.apply_btn = button("Save key", self.apply, "key", style="primary", color="#10322d")
+        self.session_btn = button("Use for this session", lambda: self.apply(session=True))
+        for action in (self.apply_btn, self.session_btn):
+            action.setEnabled(False)
+            action.setFocusPolicy(Qt.StrongFocus)
+            self.field.textChanged.connect(lambda value, b=action: b.setEnabled(bool(value.strip())))
+            actions.addWidget(action)
+        main.addLayout(actions)
+        self.remove = button("Remove saved key", self.forget)
         main.addWidget(self.remove)
         main.addWidget(note("Removing a local key does not revoke it at Google. You can revoke or replace it in AI Studio."))
         main.addStretch()
@@ -122,7 +116,7 @@ class KeyDialog(QDialog):
              "Keep sensitive, personal and confidential material out of unpaid requests. Background transcription "
              "uses stored interactions. Removing the audio upload does not erase those interactions."),
             ("What stays here", "Projects retain transcripts, scores, timing data and media paths. "
-             "The player checks a session key, GEMINI_API_KEY, a saved Windows key and the project .env "
+             "The player checks a session key, the local .env file and the launch environment "
              "in that order. Clearing one may activate another. No key is sent to the app developer."),
         ]:
             privacy.addWidget(note(heading, "title"))
@@ -151,22 +145,35 @@ class KeyDialog(QDialog):
         return layout
 
     def refresh(self):
+        self.saved = None
+        self.active = None
         try:
             self.active = self.store.current()[1]
+            self.saved = self.store.saved_key()
+            can_save = True
+            status = {"Environment": "Using GEMINI_API_KEY from the environment",
+                      "Lecture Cut .env": "Using your saved key",
+                      "This session": "Using a temporary key for this session"}.get(self.active, self.active)
         except RuntimeError as exc:
-            self.active = str(exc)
-        self.source.setText("Using GEMINI_API_KEY from the environment" if self.active == "Environment"
-                            else self.active)
-        self.remove.setVisible(self.active in ("This session", "Windows Credential Manager"))
-        self.remove.setText("Clear session key" if self.active == "This session" else "Forget saved Windows key")
-        self.update_action()
+            status = str(exc)
+            can_save = False
+        self.source.setText(status)
+        self.apply_btn.setVisible(can_save)
+        (self.apply_btn if can_save else self.session_btn).setDefault(True)
+        temporary = self.active == "This session"
+        self.remove.setVisible(temporary or self.saved is not None)
+        for action, label in (
+            (self.apply_btn, "Replace saved key" if self.saved is not None else "Save key"),
+            (self.remove, "Clear session key" if temporary else "Remove saved key"),
+        ):
+            action.setText(label)
+            action.setAccessibleName(label)
+            action.setToolTip(label)
+        self.field.setFocus()
 
-    def update_action(self):
-        self.apply_btn.setText("Save to Windows" if self.remember.isChecked() else "Use for this session")
-
-    def apply(self):
+    def apply(self, checked=False, *, session=False):
         try:
-            self.store.set(self.field.text(), self.remember.isChecked())
+            self.store.set(self.field.text(), remember=not session, expected=self.saved)
         except (RuntimeError, ValueError) as exc:
             QMessageBox.warning(self, "Could not use key", str(exc))
             return
@@ -175,14 +182,19 @@ class KeyDialog(QDialog):
     def forget(self):
         if self.active == "This session":
             self.store.clear_session()
-        elif self.active == "Windows Credential Manager":
+        elif self.saved is not None:
+            if QMessageBox.question(self, "Remove saved key?",
+                                    "Remove GEMINI_API_KEY from the local .env file?",
+                                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                return
             try:
-                self.store.forget_windows()
+                self.store.forget_saved(self.saved)
             except RuntimeError as exc:
-                QMessageBox.warning(self, "Could not forget key", str(exc))
+                QMessageBox.warning(self, "Could not remove key", str(exc))
         self.refresh()
 
     def done(self, result):
+        self.saved = None
         self.field.setText("")
         super().done(result)
 

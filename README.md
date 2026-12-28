@@ -1,6 +1,6 @@
 # LectureCut
 
-**You'll need your own [Google AI Studio API key](https://aistudio.google.com/apikey)** to transcribe recordings or get cut suggestions from Gemini. If you already have a matching word-level transcript, you can edit offline without a key.
+**Match a video to PDF slides offline, without an API key or transcript.** Editing with a matching saved transcript also works offline. You'll need your own [Google AI Studio API key](https://aistudio.google.com/apikey) for Gemini transcription or speech cut suggestions. Press **Ctrl+K** in the player, paste your key and choose **Save key** to reuse it across launches. [How keys are stored](PRIVACY.md#keeping-your-key-private)
 
 Get a copy-ready transcript and synchronized subtitles from audio or video. You can also shorten pauses, review speech cuts and export an edited MP4.
 
@@ -12,12 +12,23 @@ Get a copy-ready transcript and synchronized subtitles from audio or video. You 
 
 Double-click **Lecture Cut.cmd**. If a project opens, press **Ctrl+N** for **New project**.
 
-For `Lecture 01.mp4`, Lecture Cut suggests a sibling folder named `Lecture 01_LectureCut`. After processing, it moves the original video into that folder without re-encoding it. Uncheck **Move the original video** if another project needs the current path. Audio-only files stay in place.
+For `Lecture 01.mp4`, Lecture Cut suggests a sibling folder named `Lecture 01_LectureCut`. **Edit video**, **Transcribe** and **Match slides** move the original video into that folder by default. Uncheck **Move the original video** to keep its current path. Audio-only files and PDFs stay in place.
 
 | Choose | What you get |
 |---|---|
 | **Transcribe** | Full text, synchronized SRT and VTT subtitles, and a searchable player. Choose **Create edit** later to reuse the transcript. |
 | **Edit video** | The full pipeline with silence editing, optional AI speech cuts, an editable timeline, subtitles and optional video rendering. |
+| **Match slides** | A synchronized PDF viewer and a timeline of every detected slide visit, with manual corrections. |
+
+### Match slides to a video
+
+Choose **Match slides**, select a video and one or more PDFs, then click **Create project**. For an existing video project, open **Slides → Add PDFs**. Click **Match video** to scan the entire original recording. Use **Next review** to check uncertain or brief visits. You can [limit the page ranges, select the presentation area and correct individual visits](GUIDE.md#match-slides-to-a-video).
+
+### Match the lecture transcript to each page
+
+For a slide project with audio, choose **Explanations → Transcribe this video** to add a Gemini transcription or import saved words and match them automatically. Select **Transcribe with Gemini** during **Match slides** setup to scan the video locally while Gemini transcribes the audio. LectureCut matches the words to pages once both finish. Gemini requires your approval before uploading audio. To reuse an external transcript, choose **Link timed transcript**. For projects that already have timed words, choose **Match transcript**. Use **Page text** to read or copy the passages for a page. [Review and correct explanations](GUIDE.md#match-the-transcript-to-slides) offline without an API key.
+
+**[Study slides](GUIDE.md#study-slides)** opens after matching. Read saved annotations or timed passages alongside each slide, pin personal notes and select **Rewatch** to replay the original excerpt. Automatic note generation remains disabled during testing.
 
 ### Transcribe a recording
 
