@@ -13,68 +13,58 @@ from gemini_keys import KeyStore, media_environment, safe_error
 FAKE = "fake-key-for-local-tests-123"
 
 
-class KeyTests(unittest.TestCase):
-    def test_file_fallback_is_read_only_and_does_not_change_environment(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, GEMINI_API_KEY=""), \
-                patch.object(gemini_keys, "win32cred", None), \
-                patch.object(gemini_keys, "ENV_FILE", Path(tmp) / ".env") as dotenv:
-            original = "GEMINI_API_KEY=" + FAKE
-            dotenv.write_text(original, encoding="utf-8")
+class IsolatedKeys(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / ".env"
+        for mock in (patch.object(gemini_keys, "ENV_FILE", self.path),
+                     patch.dict(os.environ, GEMINI_API_KEY="")):
+            mock.start()
+            self.addCleanup(mock.stop)
+
+
+class KeyTests(IsolatedKeys):
+    def test_create_replace_and_remove_preserves_other_settings(self):
+        for encoding in ("utf-8", "utf-8-sig"):
+            original = "# Local settings\nOTHER='keep me'\n"
+            self.path.write_text(original, encoding=encoding)
             store = KeyStore()
-            self.assertEqual(store.current(), (FAKE, "Project .env"))
+            store.set(" " + FAKE + " ", remember=True)
+            self.assertEqual(KeyStore().current(), (FAKE, "Lecture Cut .env"))
             self.assertEqual(gemini_keys.configured_key(), store.current())
-            store.set("temporary-" + FAKE)
-            store.clear_session()
-            self.assertEqual(dotenv.read_text(encoding="utf-8"), original)
-            self.assertEqual(os.environ["GEMINI_API_KEY"], "")
-
-    def test_environment_works_without_loading_saved_secrets(self):
-        store = KeyStore()
-        with patch.dict(os.environ, GEMINI_API_KEY=FAKE), \
-                patch.object(store, "_read_windows", side_effect=AssertionError("vault")), \
-                patch.object(gemini_keys, "dotenv_values", side_effect=AssertionError("dotenv")):
-            self.assertEqual(gemini_keys.configured_key(), (FAKE, "Environment"))
-            self.assertEqual(store.current(), (FAKE, "Environment"))
-            store.set("temporary-" + FAKE)
-            self.assertEqual(store.current()[1], "This session")
-            store.clear_session()
-            self.assertEqual(store.current(), (FAKE, "Environment"))
-            self.assertEqual(os.environ["GEMINI_API_KEY"], FAKE)
-
-    def test_session_overrides_config_and_forget_restores_fallback(self):
-        store = KeyStore()
-        with patch.object(gemini_keys, "win32cred", None), patch.dict(os.environ, GEMINI_API_KEY="existing"):
-            store.set(FAKE)
-            self.assertEqual(store.current(), (FAKE, "This session"))
-            self.assertNotIn(FAKE, repr(store))
-            self.assertEqual(os.environ["GEMINI_API_KEY"], "existing")
-            self.assertNotIn("GEMINI_API_KEY", media_environment())
+            store.set("new-" + FAKE, remember=True, expected=FAKE)
+            self.assertEqual(KeyStore().current()[0], "new-" + FAKE)
             with self.assertRaises(RuntimeError):
-                store.set(FAKE, remember=True)
-            store.clear_session()
-            self.assertEqual(store.current(), ("existing", "Environment"))
+                store.forget_saved(FAKE)
+            store.forget_saved("new-" + FAKE)
+            self.assertEqual(self.path.read_text(encoding=encoding), original)
+            self.assertIsNone(store.current()[0])
 
-    @patch.dict(os.environ, GEMINI_API_KEY="")
-    def test_vault_is_opt_in_and_failure_does_not_save_to_disk(self):
-        vault = Mock(CRED_PERSIST_LOCAL_MACHINE=2, CRED_TYPE_GENERIC=1)
-        with patch.object(gemini_keys, "win32cred", vault), patch.object(gemini_keys, "CredentialError", OSError):
-            store = KeyStore("isolated-test")
-            store.set("session-"+FAKE)
-            vault.CredWrite.assert_not_called()
-            vault.CredWrite.side_effect = OSError(FAKE)
+    def test_environment_fallback_and_session_override(self):
+        os.environ["GEMINI_API_KEY"] = "existing"
+        store = KeyStore()
+        self.assertEqual(store.current(), ("existing", "Environment"))
+        store.set(FAKE)
+        self.assertFalse(self.path.exists())
+        self.assertNotIn(FAKE, repr(store))
+        self.assertEqual(store.current(), (FAKE, "This session"))
+        store.set(FAKE, remember=True)
+        self.assertEqual(store.current(), (FAKE, "Lecture Cut .env"))
+        self.assertEqual(gemini_keys.configured_key(), ("existing", "Environment"))
+        store.forget_saved(FAKE)
+        self.assertEqual(store.current(), ("existing", "Environment"))
+        self.assertNotIn("GEMINI_API_KEY", media_environment())
+
+    def test_write_failure_is_private_and_preserves_session(self):
+        store = KeyStore()
+        store.set("session-"+FAKE)
+        with patch("gemini_keys.set_key", side_effect=PermissionError(FAKE)):
             with self.assertRaises(RuntimeError) as error:
                 store.set(FAKE, remember=True)
-            self.assertNotIn(FAKE, str(error.exception))
-            self.assertEqual(store.current()[1], "This session")
-            vault.CredWrite.side_effect = None
-            store.set(FAKE, remember=True)
-            written = vault.CredWrite.call_args.args[0]
-            self.assertEqual(written["Persist"], 2)
-            self.assertEqual(written["TargetName"], "isolated-test")
-            vault.CredRead.return_value = {"CredentialBlob": FAKE.encode("utf-16-le")}
-            self.assertEqual(store.current(), (FAKE, "Windows Credential Manager"))
-            store.forget_windows()
-            vault.CredDelete.assert_called_once_with("isolated-test", 1, 0)
+        self.assertNotIn(FAKE, str(error.exception))
+        self.assertEqual(store.current()[1], "This session")
+        self.assertFalse(self.path.exists())
 
     def test_safe_errors_and_child_environment(self):
         with patch.dict(os.environ, GOOGLE_API_KEY="another-key-value"):
@@ -101,48 +91,55 @@ class KeyTests(unittest.TestCase):
 
 
 @unittest.skipUnless(importlib.util.find_spec("PySide6"), "Optional desktop player")
-class KeyDialogTests(unittest.TestCase):
-    @patch.dict(os.environ, GEMINI_API_KEY=FAKE)
-    def test_environment_requires_no_setup(self):
+class KeyDialogTests(IsolatedKeys):
+    def test_save_with_enter_replace_and_remove(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication, QDialog, QLineEdit, QMessageBox
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from key_dialog import KeyDialog
+        app = QApplication.instance() or QApplication([])
+        d = KeyDialog(store=KeyStore())
+        d.show()
+        app.processEvents()
+        self.assertTrue(d.field.hasFocus())
+        self.assertEqual(d.field.echoMode(), QLineEdit.Password)
+        d.field.setText(FAKE)
+        self.assertNotIn(FAKE, d.field.displayText())
+        QTest.keyClick(d.field, Qt.Key_Return)
+        self.assertEqual(d.result(), QDialog.DialogCode.Accepted)
+        self.assertEqual(d.field.text(), "")
+        self.assertEqual(KeyStore().current()[0], FAKE)
+        d = KeyDialog(store=KeyStore())
+        self.assertNotIn(FAKE, d.source.text())
+        self.assertEqual(d.apply_btn.text(), "Replace saved key")
+        d.field.setText("new-" + FAKE)
+        d.apply_btn.click()
+        self.assertEqual(KeyStore().current()[0], "new-" + FAKE)
+        d = KeyDialog(store=KeyStore())
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.No):
+            d.remove.click()
+        self.assertEqual(KeyStore().current()[0], "new-" + FAKE)
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            d.remove.click()
+        self.assertIsNone(KeyStore().current()[0])
+        d.close()
+
+    def test_session_only(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PySide6.QtWidgets import QApplication
         from key_dialog import KeyDialog
         app = QApplication.instance() or QApplication([])
-        with patch.object(KeyStore, "_read_windows", side_effect=AssertionError("vault")):
-            d = KeyDialog()
-            self.assertIn("GEMINI_API_KEY", d.source.text())
-            self.assertNotIn(FAKE, d.source.text())
-            self.assertEqual(d.field.text(), "")
-            self.assertTrue(d.remember.isHidden())
-            self.assertTrue(d.remove.isHidden())
-            d.close()
-            app.processEvents()
-
-    @patch.dict(os.environ, GEMINI_API_KEY="")
-    def test_entry_and_removal_without_network(self):
-        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-        from PySide6.QtWidgets import QApplication, QLineEdit
-        from key_dialog import KeyDialog
-        app = QApplication.instance() or QApplication([])
         store = KeyStore()
-        with patch.object(gemini_keys, "win32cred", None), \
-                patch.object(gemini_keys, "_file_key", return_value=(None, "No key configured")), \
-                patch("google.genai.Client", side_effect=AssertionError("network")):
-            d = KeyDialog(store=store)
-            self.assertEqual(d.field.echoMode(), QLineEdit.Password)
-            self.assertFalse(d.remember.isChecked())
-            d.field.setText(FAKE)
-            self.assertNotIn(FAKE, d.field.displayText())
-            d.apply_btn.click()
-            self.assertEqual(d.field.text(), "")
-            self.assertEqual(store.current()[0], FAKE)
-            d = KeyDialog(store=store)
-            self.assertEqual(d.field.text(), "")
-            self.assertNotIn(FAKE, d.source.text())
-            d.remove.click()
-            self.assertIsNone(store.current()[0])
-            d.close()
-            app.processEvents()
+        d = KeyDialog(store=store)
+        d.field.setText(FAKE)
+        d.session_btn.click()
+        self.assertFalse(self.path.exists())
+        self.assertEqual(store.current()[0], FAKE)
+        d = KeyDialog(store=store)
+        d.remove.click()
+        self.assertIsNone(store.current()[0])
+        d.close()
 
     def test_default_offline_and_worker_error_redaction(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")

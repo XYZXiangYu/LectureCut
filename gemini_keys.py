@@ -6,29 +6,22 @@ import os
 import re
 from pathlib import Path
 
-from dotenv import dotenv_values
+from dotenv import dotenv_values, set_key, unset_key
 
-try:
-    import win32cred
-    from pywintypes import error as CredentialError
-except ImportError:
-    win32cred = None
-    CredentialError = OSError
-
-TARGET = "LectureCut/GeminiDeveloperAPI"
+KEY_NAME = "GEMINI_API_KEY"
 ENV_FILE = Path(__file__).with_name(".env")
 ENDPOINT = "https://generativelanguage.googleapis.com"
 
 
 def environment_key():
-    return os.getenv("GEMINI_API_KEY", "").strip()
+    return os.getenv(KEY_NAME, "").strip()
 
 
 def _file_key():
     if ENV_FILE.is_file():
-        value = dotenv_values(ENV_FILE, interpolate=False).get("GEMINI_API_KEY")
+        value = dotenv_values(ENV_FILE, interpolate=False, encoding="utf-8-sig").get(KEY_NAME)
         if value:
-            return value, "Project .env"
+            return value, "Lecture Cut .env"
     return None, "No key configured"
 
 
@@ -55,67 +48,62 @@ def media_environment():
 
 
 class KeyStore:
-    """One explicit, application-specific Windows credential plus a session override."""
+    """Desktop settings stay beside the app, separate from lecture projects."""
 
-    def __init__(self, target=TARGET):
-        self.target = target
+    def __init__(self):
         self._session = None
 
-    @property
-    def can_remember(self):
-        return win32cred is not None
-
-    def _read_windows(self):
-        if not self.can_remember:
-            return None
+    def saved_key(self):
         try:
-            item = win32cred.CredRead(self.target, win32cred.CRED_TYPE_GENERIC)
-            blob = item["CredentialBlob"]
-            return blob if isinstance(blob, str) else blob.decode("utf-16-le")
-        except CredentialError as exc:
-            if exc.winerror == 1168:  # ERROR_NOT_FOUND
-                return None
-            raise RuntimeError("Windows Credential Manager is unavailable. Use a session key.") from None
-        except UnicodeError:
-            raise RuntimeError("The saved key is unreadable. Replace it or use a session key.") from None
+            return _file_key()[0]
+        except (OSError, UnicodeError):
+            raise RuntimeError("Cannot read the .env file. Use a session key.") from None
 
     def current(self):
         if self._session:
             return self._session, "This session"
+        if key := self.saved_key():
+            return key, "Lecture Cut .env"
         if key := environment_key():
             return key, "Environment"
-        if key := self._read_windows():
-            return key, "Windows Credential Manager"
-        return _file_key()
+        return None, "No key configured"
 
-    def set(self, value, remember=False):
+    def set(self, value, remember=False, *, expected=None):
         key = value.strip()
         if not re.fullmatch(r"[a-zA-Z0-9._~-]{16,1024}", key):
             raise ValueError("Paste the complete API key, without quotes or spaces.")
-        if not remember:
+        if remember:
+            self._update_file(expected, key)
+            self.clear_session()
+        else:
             self._session = key
-            return
-        if not self.can_remember:
-            raise RuntimeError("Use a session key. Windows Credential Manager is unavailable.")
-        try:
-            win32cred.CredWrite(dict(Type=win32cred.CRED_TYPE_GENERIC, TargetName=self.target,
-                                     UserName="Lecture Cut", CredentialBlob=key,
-                                     Persist=win32cred.CRED_PERSIST_LOCAL_MACHINE), 0)
-        except CredentialError:
-            raise RuntimeError("Windows could not save the key. Uncheck Remember to use it for this session.") from None
-        self._session = None
 
     def clear_session(self):
         self._session = None
 
-    def forget_windows(self):
-        if not self.can_remember:
-            raise RuntimeError("Windows Credential Manager is unavailable.")
+    def forget_saved(self, expected):
+        if expected is not None:
+            self._update_file(expected, None)
+
+    def _update_file(self, expected, key):
+        if ENV_FILE.is_symlink():
+            raise RuntimeError("Cannot edit a linked .env file. Use a session key.")
+        if self.saved_key() != expected:
+            raise RuntimeError("The saved key changed. Reopen this dialog and try again.")
         try:
-            win32cred.CredDelete(self.target, win32cred.CRED_TYPE_GENERIC, 0)
-        except CredentialError as exc:
-            if exc.winerror != 1168:
-                raise RuntimeError("Windows could not remove this credential.") from None
+            encoding = "utf-8"
+            if ENV_FILE.exists():
+                with ENV_FILE.open("rb") as source:
+                    if source.read(3) == bytes.fromhex("efbbbf"):
+                        encoding = "utf-8-sig"
+            if key is None:
+                ok, _ = unset_key(ENV_FILE, KEY_NAME, encoding=encoding)
+            else:
+                ok, _, _ = set_key(ENV_FILE, KEY_NAME, key, quote_mode="never", encoding=encoding)
+        except (OSError, UnicodeError):
+            ok = False
+        if not ok:
+            raise RuntimeError("Cannot update the .env file. Check folder permissions or use a session key.")
 
 
 desktop_keys = KeyStore()

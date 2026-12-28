@@ -33,11 +33,12 @@ Only send material you have the right to process and share with Google. Check un
 
 Use a dedicated [Gemini API key](https://aistudio.google.com/docs/api-key#security) restricted to the Generative Language API. Monitor quota and billing. Never share keys, include a developer key in a release or paste a key into a bug report. Revoke a leaked key immediately in [AI Studio](https://aistudio.google.com/apikey). Clearing a local key does not revoke it.
 
-The player uses a session key first, then `GEMINI_API_KEY` from the environment, then its optional saved Windows credential, then `.env` beside the code. The CLI uses the environment and `.env` only. A pasted key stays in the player process unless you opt into saving it. The app passes the chosen key to the Google SDK separately from project settings. It removes Google API key variables from FFmpeg and ffprobe environments. Clear clipboard history after pasting sensitive values.
+**Save key** writes `GEMINI_API_KEY` in plain text to `.env` beside the app. Anyone with access to the file can read the key. Git ignores it, but copying or archiving the app folder may include it. Keep the file private and clear clipboard history after pasting sensitive values.
 
-- Use **Ctrl+K** to clear a session key or forget a saved key. Closing the player discards the session key. A running job can retain its copy until it finishes.
-- Other processes running as your Windows user may read [saved credentials](https://learn.microsoft.com/en-us/windows/win32/api/wincred/ns-wincred-credentialw). The saved entry is `LectureCut/GeminiDeveloperAPI` under Windows Credentials. You can remove it there even when an environment variable overrides it.
-- [Windows environment variables](https://learn.microsoft.com/en-us/windows/win32/procthread/environment-variables) normally pass to child processes. Prefer a temporary shell setting over a permanent user variable. The app leaves existing variables and plaintext `.env` files alone. Remove those separately to stop using them.
+- **Use for this session** keeps the key in memory until you clear it or close the player. A running job can retain its copy until it finishes.
+- Press **Ctrl+K** to clear a temporary key or remove the saved entry. The player checks the temporary key first, then `.env`, then the launch environment. The CLI checks the launch environment before `.env`. Removing a key can activate another source.
+- Lecture Cut leaves system settings and existing Windows Credential Manager entries untouched. You can remove the old `LectureCut/GeminiDeveloperAPI` entry in Windows Credentials.
+- The app passes the chosen key to the Google SDK separately from project settings. It removes Google API key variables from FFmpeg and ffprobe environments.
 
 ## Before distributing the project
 

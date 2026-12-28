@@ -8,14 +8,15 @@ Use your own key and quota. Never commit a key or share it in an issue. Google m
 
 Read [Privacy and sharing](PRIVACY.md) before uploading anything. [Google's Gemini terms](https://aistudio.google.com/docs/terms#use-restrictions) require eligible professional or business development, age 18+ and supported regions. Consumer use is excluded. Offering clients to users in the EEA, UK or Switzerland requires paid services. Ordinary personal study is not clearly covered. The source includes optional cloud commands even with offline defaults.
 
-For eligible use, open **Gemini API key** in **Transcribe** or **Edit video**, or press **Ctrl+K** in the player. **Creation guide** illustrates the controls in [AI Studio](https://aistudio.google.com/apikey). Use a dedicated restricted key. The player masks input and uses a pasted key for this session by default. Saving or clearing a key makes no network request.
+For eligible use, open **Gemini API key** in **Transcribe** or **Edit video**, or press **Ctrl+K** in the player. **Creation guide** illustrates the controls in [AI Studio](https://aistudio.google.com/apikey). Use a dedicated restricted key. Paste the key and press **Enter** or choose **Save key**. Lecture Cut creates or updates `.env` beside the app and reads it on future launches. No manual file editing or network request is needed. The file contains the key in plain text. On a shared computer, choose **Use for this session** instead.
 
-| Key source, in priority order | Desktop | CLI |
+Use **Ctrl+K** to replace or remove the saved key. If a temporary key is active, clear it first. Older keys in Windows Credential Manager are left untouched. Paste your key once to switch to the new storage.
+
+| Key source | Desktop priority | CLI priority |
 |---|---|---|
-| Key pasted for this session | Until cleared or the player exits | No |
-| `GEMINI_API_KEY` environment variable | Automatic | Automatic |
-| Windows Credential Manager | Optional **Remember on this PC** when no environment key is set | No |
-| `.env` beside the code | Legacy plaintext fallback | Legacy plaintext fallback |
+| Key pasted for this session | First | Unavailable |
+| `GEMINI_API_KEY` in the app's `.env` | Second | Second |
+| `GEMINI_API_KEY` in the launch environment | Third | First |
 
 If `GEMINI_API_KEY` is already set, launch the player from that environment. To set it for one PowerShell session without putting the value in command history, use the masked prompt below. Run the desired CLI or player command in the same shell.
 

@@ -1,6 +1,6 @@
 # LectureCut
 
-**Match a video to PDF slides offline, without an API key or transcript.** Editing with a matching saved transcript also works offline. You'll need your own [Google AI Studio API key](https://aistudio.google.com/apikey) for Gemini transcription or speech cut suggestions.
+**Match a video to PDF slides offline, without an API key or transcript.** Editing with a matching saved transcript also works offline. You'll need your own [Google AI Studio API key](https://aistudio.google.com/apikey) for Gemini transcription or speech cut suggestions. Press **Ctrl+K** in the player, paste your key and choose **Save key** to reuse it across launches. [How keys are stored](PRIVACY.md#keeping-your-key-private)
 
 Get a copy-ready transcript and synchronized subtitles from audio or video. You can also shorten pauses, review speech cuts and export an edited MP4.
 
