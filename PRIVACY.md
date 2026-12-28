@@ -4,7 +4,7 @@ Lecture Cut runs on your computer. The maintainer receives no telemetry, keys, r
 
 ## Local editing
 
-**Match slides** decodes the video and renders PDF pages locally. It uses no cloud service or API key. A slide project links the original inputs in place. The file `slide_alignment.json` beside the project records video and PDF checksums, PDF paths and page ranges, an optional presentation area, time intervals, scores and corrections. It contains no rendered page images or video frames. Keep it private along with the project.
+**Match slides** decodes the video and renders PDF pages locally. Slide matching needs no API key. If you also choose Gemini transcription, the app requests permission to send extracted audio while the video scan runs locally. New slide projects move the video into the project folder by default and link PDFs in place. The file `slide_alignment.json` beside the project records video and PDF checksums, PDF paths and page ranges, an optional presentation area, time intervals, scores and corrections. It contains no rendered page images or video frames. Keep it private along with the project.
 
 **Explanations** matches the original transcript to slides locally, including speech removed from an edit. PDF text is cached in memory. The file `explanations.json` in the project folder contains word ranges, page assignments, related pages, review decisions, source checksums and the path of any linked transcript. It references the original words. Keep the sources and both alignment files together when backing up the project. Choosing **Copy text** places the selected page transcript on the system clipboard.
 
@@ -17,6 +17,8 @@ Your project may contain the original path and checksum, full transcript (includ
 New desktop projects move the original video into the project folder by default. Check whether that folder is shared or synced before processing. Uncheck **Move the original video** to keep it at its current location. Back up the recording before deleting a project folder.
 
 **Transcribe** saves the complete recording's text and captions locally. **Create edit** reuses the saved transcription and preserves those originals. **Copy full transcript** places all speech on the system clipboard, including passages hidden by search or removed from the edit. Check clipboard history and sync settings before copying sensitive material.
+
+**Study slides** reads saved annotations locally. Personal notes and pin positions are stored in `study_notes.json` beside the project, without changing your PDF. Keep this file private with your transcript.
 
 ## Optional Google Gemini requests
 

@@ -50,8 +50,11 @@ class VideoSettings:
     transcript_only: bool = False
     upgrade: bool = False
     move_video: bool = True
+    slide_project_digest: str = ""
 
     def validate(self):
+        if self.slide_project_digest and (not self.transcript_only or self.move_video):
+            raise ValueError("Adding a transcript must keep the slide recording in place.")
         if self.upgrade and (self.transcript_only or self.raw != self.folder / "raw.json"):
             raise ValueError("Creating an edit requires the project's original raw.json.")
         for path in (self.video, self.raw, self.scores):
@@ -87,16 +90,20 @@ def _begin(settings, info):
                      scores=sha256(settings.scores) if settings.scores else None)
     # Moving the video is a final filing choice, independent of cached processing.
     signature["settings"].pop("move_video")
-    for key in ("silence_speed", "transcript_only", "upgrade"):
+    for key in ("silence_speed", "transcript_only", "upgrade", "slide_project_digest"):
         if not signature["settings"][key]:
             signature["settings"].pop(key)
     folder.mkdir(parents=True, exist_ok=True)
     if marker.is_file():
         if json.loads(marker.read_text(encoding="utf-8")) != signature:
             raise ValueError("This unfinished project has different settings or inputs. Choose an empty folder.")
-    elif any(folder.iterdir()) and not settings.upgrade:
+    elif any(folder.iterdir()) and not (settings.upgrade or settings.slide_project_digest):
         raise ValueError("Choose a new or empty project folder to keep existing files safe.")
     else:
+        if settings.slide_project_digest and any((folder / name).exists() for name in
+                ("raw.json", "transcription.partial.json", "transcript.txt", "transcript.srt",
+                 "transcript.vtt", "timeline.json", "explanations.json")):
+            raise ValueError("This project already has transcript files. Link the existing transcript instead.")
         if settings.upgrade and any((folder / name).exists() for name in
                                     ("timeline.json", "decisions.json", "vad.json", "edited.mp4",
                                      "edited.srt", "edited.vtt")):
@@ -209,6 +216,53 @@ def _transcribe(settings, info, raw, report, api_key):
     checkpoint.unlink(missing_ok=True)
 
 
+def _check_slide_project(settings, info):
+    if settings.slide_project_digest:
+        path = settings.folder / "project.json"
+        data = load_timeline(path)
+        if (sha256(path) != settings.slide_project_digest or data.get("stage") != "slides"
+                or data.get("words") or data["source"]["sha256"] != info["sha256"]):
+            raise ValueError("The slide project or recording changed. Reopen the project.")
+
+
+def _prepare_slide_transcript(settings, info, raw, progress, api_key, warning):
+    """Scan an unassigned deck while the pipeline thread handles Gemini and its checkpoints."""
+    from slides import SlideTrack
+
+    track = SlideTrack(settings.folder / "project.json", info)
+    alignment = track.alignment
+
+    def transcribe(annotate):
+        if not raw.exists():
+            _transcribe(settings, info, raw, lambda p, msg: progress(1 + int(90*p), annotate(msg)), api_key)
+
+    if not alignment.decks or alignment.scanned or any(v.page for v in alignment.visits):
+        transcribe(lambda msg: msg)
+        return
+
+    def scan_slides(report):
+        try:
+            from slide_match import scan
+            return scan(settings.video, info["video_stream"], track, lambda pct, msg: report(pct))
+        except InterruptedError:
+            raise
+        except Exception as exc:
+            # Keep a paid transcription usable even if a PDF is missing or decoding failed.
+            return str(exc) or type(exc).__name__
+
+    if raw.exists():
+        result = scan_slides(lambda pct: progress(1 + int(.9*pct), f"Matching slides {pct}%"))
+    else:
+        _, result = _overlap(scan_slides, transcribe, "Matching slides",
+                             lambda pct, msg: progress(91 + int(.02*pct), msg))
+    progress(93, "Saving transcript and slide results")
+    if isinstance(result, str):
+        (warning or print)(f"Slide matching failed. Retry Match video in Slides.\n{result}")
+    else:
+        _check_slide_project(settings, info)
+        track.change(result)
+
+
 def _finish_transcript(settings, info, raw):
     folder = settings.folder
     words = extract_words(json.loads(raw.read_text(encoding="utf-8-sig")))
@@ -236,6 +290,7 @@ def _finish_transcript(settings, info, raw):
     for ext, content in (("txt", text + "\n"), ("srt", cues_to_srt(cues)), ("vtt", cues_to_vtt(cues))):
         (folder / f"transcript.{ext}").write_text(content, encoding="utf-8")
     project = folder / "project.json"
+    _check_slide_project(settings, info)
     save_json(project, data)
     return project
 
@@ -299,19 +354,19 @@ def _move_video(source, path):
     source.unlink()
 
 
+def file_project_video(video, path, warning=None):
+    """A locked video must not turn a successfully saved project into a failed job."""
+    try:
+        _move_video(Path(video).resolve(), path)
+    except (OSError, ValueError) as exc:
+        message = f"Project saved, but moving the original video did not finish. Check both locations.\n{exc}"
+        (warning or print)(message)
+
+
 def _finish_project(settings, path, marker, progress, warning, *, move=True):
     marker.unlink()
     if move and settings.move_video:
-        try:
-            _move_video(settings.video.resolve(), path)
-        except (OSError, ValueError) as exc:
-            # The project is complete. A locked source must not trigger a retry
-            # of transcription or leave the user with a broken video path.
-            message = f"Project saved, but moving the original video did not finish. Check both locations.\n{exc}"
-            if warning:
-                warning(message)
-            else:
-                print(message)
+        file_project_video(settings.video, path, warning)
     progress(100, "Transcript ready" if settings.transcript_only else "Project ready")
     return path
 
@@ -325,6 +380,7 @@ def process_video(settings: VideoSettings, progress, *, api_key=None, warning=No
     timeline = folder / "timeline.json"
     cache = folder / "decisions.json"
     info = video_info(settings.video.resolve(), allow_audio=settings.transcript_only)
+    _check_slide_project(settings, info)
     project = _check_upgrade(settings, info) if settings.upgrade else None
     needs_scores = not settings.transcript_only and settings.semantic and not settings.scores
     if not api_key and (settings.raw is None or needs_scores):
@@ -349,6 +405,8 @@ def process_video(settings: VideoSettings, progress, *, api_key=None, warning=No
     if settings.raw:
         if not raw.exists() or sha256(raw) != sha256(settings.raw):
             shutil.copyfile(settings.raw, raw)
+    if settings.slide_project_digest:
+        _prepare_slide_transcript(settings, info, raw, progress, api_key, warning)
     elif not raw.exists() and settings.transcript_only:
         _transcribe(settings, info, raw, lambda p, msg: progress(1 + int(90*p), msg), api_key)
     elif not raw.exists():

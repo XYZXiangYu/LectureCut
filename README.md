@@ -12,7 +12,7 @@ Get a copy-ready transcript and synchronized subtitles from audio or video. You 
 
 Double-click **Lecture Cut.cmd**. If a project opens, press **Ctrl+N** for **New project**.
 
-For `Lecture 01.mp4`, Lecture Cut suggests a sibling folder named `Lecture 01_LectureCut`. **Edit video** and **Transcribe** move the original video into that folder by default. Uncheck **Move the original video** to keep its current path. Audio-only files and **Match slides** inputs stay in place.
+For `Lecture 01.mp4`, Lecture Cut suggests a sibling folder named `Lecture 01_LectureCut`. **Edit video**, **Transcribe** and **Match slides** move the original video into that folder by default. Uncheck **Move the original video** to keep its current path. Audio-only files and PDFs stay in place.
 
 | Choose | What you get |
 |---|---|
@@ -26,9 +26,9 @@ Choose **Match slides**, select a video and one or more PDFs, then click **Creat
 
 ### Match the lecture transcript to each page
 
-After matching slides, choose **Explanations → Match transcript**. Video projects with a transcript already have the words. Slide-only projects can link a saved LectureCut project, timeline or word-timed transcript JSON. LectureCut keeps the original wording, including explanations that continue after a slide change. Use **Page text** to read or copy all the passages for a page. [Review and correct explanations](GUIDE.md#match-the-transcript-to-slides) offline without an API key.
+For a slide project with audio, choose **Explanations → Transcribe this video** to add a Gemini transcription or import saved words and match them automatically. Select **Transcribe with Gemini** during **Match slides** setup to scan the video locally while Gemini transcribes the audio. LectureCut matches the words to pages once both finish. Gemini requires your approval before uploading audio. To reuse an external transcript, choose **Link timed transcript**. For projects that already have timed words, choose **Match transcript**. Use **Page text** to read or copy the passages for a page. [Review and correct explanations](GUIDE.md#match-the-transcript-to-slides) offline without an API key.
 
-**Slide notes** is disabled while we test note generation. You can still read and copy the transcript for each slide.
+**[Study slides](GUIDE.md#study-slides)** opens after matching. Read saved annotations or timed passages alongside each slide, pin personal notes and select **Rewatch** to replay the original excerpt. Automatic note generation remains disabled during testing.
 
 ### Transcribe a recording
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import subprocess
 import tempfile
+from collections import deque
 from dataclasses import dataclass
 
 import cv2 as cv
@@ -18,6 +19,7 @@ WIDTH, HEIGHT, RATE = 768, 432, 4
 SCALE = (f"scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=decrease:flags=area,"
          f"pad={WIDTH}:{HEIGHT}:(ow-iw)/2:(oh-ih)/2")
 SIZE = (384, 288)
+LOOK_AHEAD = 20  # seconds of uncertain frames retained for progressive reveals
 
 
 def video_frames(video, stream, *, still=None):
@@ -82,6 +84,28 @@ def _body_match(frame, page):
     return cv.minMaxLoc(cv.matchTemplate(detail(frame), detail(page)[3:-3, 3:-3], cv.TM_CCORR_NORMED))[1]
 
 
+def _body_signature(image):
+    # Exclude navigation bars and title strips that can dominate the full-page ranking.
+    return _signature(image[76:260, 12:-12])
+
+
+def _edges(image):
+    """Ignore header, footer and differences in font weight or diagram shading."""
+    lines = cv.Canny(image[65:255, 12:-12], 30, 65)
+    return lines, cv.dilate(lines, None), cv.countNonZero(lines)
+
+
+def _coverage(earlier, later):
+    """Fraction of earlier contours still in place, allowing a one-pixel shift."""
+    return cv.countNonZero(cv.bitwise_and(earlier[0], later[1])) / max(1, earlier[2])
+
+
+def _revealed(earlier, later):
+    # A blank, a title alone, or a replaced diagram is not evidence of a build.
+    return (earlier[2] >= 180 and later[2] >= 1.15 * earlier[2]
+            and _coverage(earlier, later) >= .94)
+
+
 @dataclass(frozen=True)
 class Match:
     page: Page | None
@@ -109,6 +133,8 @@ class Index:
                 self.images.append(_small(image))
         self.areas = [self.crop] if self.crop else [_center(a) for a in sorted(aspects | {1.778})]
         self.signatures = np.stack([_signature(p) for p in self.images])
+        self.bodies = np.stack([_body_signature(p) for p in self.images])
+        self.contours = {}
         self.transform = None
         self.features = None
         self.last_search = -100.
@@ -187,6 +213,7 @@ class Index:
                     alt, raster = self._rectified(frame)
                     if alt.max() > scores.max():
                         scores, image = alt, raster
+        self.last_image = image
         order = np.argsort(-scores, kind="stable")
         i = order[0]
         if scores[i] < .38:
@@ -194,11 +221,68 @@ class Index:
         reason = ""
         if len(order) > 1 and scores[i] - scores[order[1]] < .22:
             i, reason = self._compare(image, scores, order, previous)
-        score = round(float(np.clip(scores[i], 0, 1)), 4)
         detail = _body_match(image, self.images[i])
+        if detail < .33 and reason != "Partial build":
+            # A shared template can put the correct slide outside _compare's shortlist.
+            # Require a decisive fine-detail win before overriding the full-page result.
+            body = cv.gemm(self.bodies, _body_signature(image), 1, None, 0).ravel()
+            candidates = set(np.argsort(-body, kind="stable")[:5]) | {order[0], i}
+            ranked = sorted(((_body_match(image, self.images[j]) if j != i else detail, j)
+                             for j in candidates), reverse=True)
+            strength, j = ranked[0]
+            if (j != i and scores[j] >= .38 and strength >= .42
+                    and strength - ranked[1][0] >= .12):
+                i, detail, reason = j, strength, "Body match"
+        score = round(float(np.clip(scores[i], 0, 1)), 4)
+        if reason != "Partial build" and (reason == "Similar pages" or detail < .44 or score < .67):
+            diagram = self._diagram_match(image, scores, order)
+            if diagram is not None:
+                return diagram
         if score < .76 and detail < .33:
+            partial = self._opening_build(image, scores)
+            if partial:
+                return partial
             return Match(None, 0., "No clear slide")
         return Match(self.pages[i], score, reason or ("Weak match" if score < .67 or detail < .44 else ""))
+
+    def _diagram_match(self, image, scores, order):
+        """Find a reliable later anchor even when the PDF draws outlines instead of fills."""
+        frame = _edges(image)
+        if frame[2] < 180:
+            return None
+        ranked = []
+        for j in order[:24]:
+            if scores[j] < max(.45, scores[order[0]] - .22):
+                break
+            if j not in self.contours:
+                self.contours[j] = _edges(self.images[j])
+            page = self.contours[j]
+            similarity = min(_coverage(frame, page), _coverage(page, frame))
+            ranked.append((similarity, j))
+        ranked.sort(reverse=True)
+        if ranked and ranked[0][0] >= .89 and (len(ranked) == 1 or ranked[0][0]-ranked[1][0] >= .09):
+            j = ranked[0][1]
+            return Match(self.pages[j], round(float(scores[j]), 4), "Diagram match")
+        return None
+
+    def _opening_build(self, image, scores):
+        """Check the revealed lines when most of a light slide is still blank."""
+        ink = image[60:250, 18:-18] < 165
+        rows = np.flatnonzero(ink.sum(axis=1) > 4)
+        if len(rows) < 5 or rows[-1] > 80 or ink.sum() < 150:
+            return None
+        end = 60 + int(rows[-1]) + 3
+        def prefix(page):
+            return _signature(page[54:end, 18:-18])
+        query = prefix(image)
+        # Compare against every deck, so a repeated heading cannot win by itself.
+        similarities = np.array([prefix(page) @ query for page in self.images])
+        j = int(similarities.argmax())
+        if (scores[j] >= .45 and similarities[j] >= .75
+                and (len(similarities) == 1 or similarities[j] - np.partition(similarities, -2)[-2] >= .18)
+                and np.count_nonzero(self.images[j][end:250, 18:-18] < 165) > 150):
+            return Match(self.pages[j], round(float(scores[j]), 4), "Partial build")
+        return None
 
     def _compare(self, image, scores, order, previous):
         """Resolve builds by measuring only the regions that differ between the pages."""
@@ -250,6 +334,7 @@ def detect(index, frames, duration, progress):
     anchor = None
     last = -100.
     current = pending = None
+    uncertain = deque(maxlen=LOOK_AHEAD * RATE + 2)
 
     def finish(end):
         reason = current.review or ("Brief visit" if end - start < 2 else "")
@@ -270,6 +355,11 @@ def detect(index, frames, duration, progress):
                 continue
         anchor, last = view, t
         hit = index.match(frame, t, current.page if current else None, percent)
+        if hit.review in ("No clear slide", "Weak match", "Similar pages") and hit.score < .9:
+            uncertain.append((t, _edges(index.last_image)))
+        elif current is None or hit.page == current.page:
+            # A reliable match inside a visit protects that visit from backfilling.
+            uncertain.clear()
         if current is None:
             current, start = hit, 0.
         elif hit.page == current.page:
@@ -277,8 +367,19 @@ def detect(index, frames, duration, progress):
             if hit.score > current.score:
                 current = hit
         elif pending and pending.page == hit.page:
-            finish(t - 1/RATE)
-            current, start, pending = max(hit, pending, key=lambda m: m.score), t - 1/RATE, None
+            boundary = t - 1/RATE
+            finish(boundary)
+            reliable = ("", "Diagram match", "Body match")
+            if (hit.page and hit.review in reliable and pending.review in reliable
+                    and boundary-start <= LOOK_AHEAD and uncertain and uncertain[0][0] == start):
+                # The two consecutive matches confirm the later page. Require every
+                # sampled build in the earlier visit to be a subset of that image.
+                later = _edges(index.last_image)
+                if all(_revealed(edges, later) for _, edges in uncertain):
+                    visits[-1] = Visit(start, boundary, hit.page, hit.score, "Look-ahead build")
+            while uncertain and uncertain[0][0] < boundary:
+                uncertain.popleft()
+            current, start, pending = max(hit, pending, key=lambda m: m.score), boundary, None
         else:
             pending = hit
     if current is None:

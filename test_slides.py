@@ -150,6 +150,83 @@ class VisualTests(unittest.TestCase):
         self.a, self.b = self.track.alignment.decks
         self.expected = [Page(self.a.id if path == self.one else self.b.id, n) for path, n in self.order]
 
+    def test_new_slide_project_files_video_by_default(self):
+        from slide_setup import NewSlidesDialog
+        video = self.project.parent / "lecture.mp4"
+        shutil.copyfile(self.video, video)
+        dialog = NewSlidesDialog(None, video)
+        dialog.paths = [str(self.one)]
+        self.assertTrue(dialog.move_video.isChecked())
+        dialog.create()
+        session = ReviewSession(dialog.project)
+        self.assertFalse(video.exists())
+        self.assertEqual(session.source, dialog.project.parent / video.name)
+        self.assertEqual(session.data["source"]["path"], video.name)
+        self.assertTrue(self.one.exists())
+
+    def test_slide_cache_skips_obsolete_requests_and_reuses_full_pages(self):
+        from threading import Event
+        from PySide6.QtGui import QImage
+        from slide_panel import PageCache, PageView
+
+        view = PageView()
+        cache = view.cache = PageCache(view)
+        release = Event()
+        rendered = []
+        shown = []
+
+        def render(path, number, size):
+            rendered.append((number, size))
+            if number == 1:
+                release.wait(5)
+            image = QImage(number * 10, 10, QImage.Format_RGB32)
+            image.fill(0)
+            return image
+
+        view.available.connect(lambda ok: shown.append(view.page.width()) if ok else None)
+        with patch("slide_panel.page_image", side_effect=render):
+            try:
+                view.render(self.one, 1)
+                view.render(self.one, 2)
+                view.render(self.one, 3, (4,))
+                release.set()
+                deadline = time.monotonic() + 5
+                while cache.active and time.monotonic() < deadline:
+                    self.app.processEvents()
+                    time.sleep(.005)
+                self.assertIsNone(cache.active)
+                self.assertEqual(shown, [30, 30])
+                self.assertNotIn((2, cache.preview), rendered)
+                self.assertIn((4, cache.full), rendered)
+                view.render(self.one, 4)
+                self.assertEqual(view.page.width(), 40)
+                view.render(self.one, 3)
+                self.assertEqual(view.page.width(), 30)
+                self.assertIsNone(cache.active)
+                self.assertEqual(rendered.count((3, cache.full)), 1)
+            finally:
+                release.set()
+                cache.pool.waitForDone()
+
+    def test_opt_out_and_manually_file_video(self):
+        from slide_setup import NewSlidesDialog
+        video = self.project.parent / "lecture..mp4"
+        shutil.copyfile(self.video, video)
+        dialog = NewSlidesDialog(None, video)
+        dialog.paths = [str(self.one)]
+        dialog.move_video.setChecked(False)
+        dialog.create()
+        self.assertEqual(ReviewSession(dialog.project).source, video)
+        original = dialog.project.read_bytes()
+        local = video.rename(dialog.project.parent / video.name)
+        self.assertEqual(ReviewSession(dialog.project).source, local)
+        local = local.rename(local.with_name("lecture.mp4"))
+        self.assertEqual(ReviewSession(dialog.project).source, local)
+        self.assertEqual(dialog.project.read_bytes(), original)
+        local.write_bytes(b"wrong recording")
+        with self.assertRaisesRegex(ValueError, "missing or changed"):
+            ReviewSession(dialog.project)
+
     def test_real_decode_two_pdfs_ranges_skip_return_build_and_no_slide(self):
         from slide_match import scan
         self.track.change(self.track.alignment.configure([replace(self.a, first=2, last=3), self.b]))
@@ -177,6 +254,83 @@ class VisualTests(unittest.TestCase):
         result = idx.match(frame, previous=prior)
         self.assertEqual(result.page, prior)
         self.assertEqual(result.review, "Similar pages")
+
+    def test_look_ahead_only_extends_stable_additive_reveals(self):
+        import numpy as np
+        from slide_match import detect, Match, LOOK_AHEAD, RATE
+        first, second = self.expected[:2]
+        blank = np.full((288, 384), 255, np.uint8)
+        early = blank.copy()
+        early[90:140, 40:150] = 0
+        later = early.copy()
+        later[170:215, 190:270] = 0
+        different = np.fliplr(early).copy()
+
+        class FakeIndex:
+            crop = ()
+
+            def match(self, frame, *_):
+                self.last_image = frame
+                if frame is later:
+                    return Match(second, .95)
+                if frame is blank:
+                    return Match(None, 0, "No clear slide")
+                return Match(first, .65, "Similar pages")
+
+        def scan(frames):
+            return detect(FakeIndex(), frames, len(frames)/RATE, lambda *_: None)
+
+        result = scan([early]*8 + [later]*4)
+        self.assertEqual((result[0].page, result[0].end, result[0].review),
+                         (second, 2, "Look-ahead build"))
+        self.assertEqual(scan([different]*8 + [later]*4)[0].page, first)
+        self.assertEqual(scan([early]*4 + [different]*4 + [later]*4)[0].page, first)
+        self.assertIsNone(scan([blank]*8 + [later]*4)[0].page)
+        self.assertEqual(scan([early]*8 + [later])[0].page, first)
+        self.assertEqual(scan([early]*(LOOK_AHEAD*RATE+1) + [later]*4)[0].page, first)
+        locked = replace(self.track.alignment, scanned=True,
+                         visits=(Visit(0, 1, first, manual=True), Visit(1, 3, None)))
+        self.assertEqual(locked.matched(result).visits[0], locked.visits[0])
+
+    def test_opening_build_needs_unique_revealed_text(self):
+        from slide_match import Index
+        import numpy as np
+        frame = np.full((288, 384), 255, np.uint8)
+        frame[70:80, 20:200:2] = 0
+        page = frame.copy()
+        page[95:210, 20:300:4] = 0
+        other = np.fliplr(page).copy()
+        alignment = self.track.alignment.configure([replace(self.a, last=2)], (0., 0., 1., 1.))
+        with patch("slide_match.render_page", side_effect=[page, other]):
+            idx = Index(self.track.folder, alignment, lambda *_: None)
+        scores = np.array([.52, .6])
+        self.assertEqual(idx._opening_build(frame, scores).page.number, 1)
+        idx.images[1][:90] = page[:90]
+        self.assertIsNone(idx._opening_build(frame, scores))
+        self.assertIsNone(idx._opening_build(np.full_like(frame, 255), scores))
+
+    def test_shared_navigation_bar_cannot_outvote_matching_diagram(self):
+        import numpy as np
+        from slide_match import Index
+        # The PDF lacks the dark title strip shown in the recording.
+        recorded = np.full((288, 384), 255, np.uint8)
+        recorded[:36] = 0
+        recorded[8:24, ::4] = 255
+        recorded[112:198:14, 80:190] = 40
+        recorded[148:174, 245:270] = 40
+        wrong = recorded.copy()
+        wrong[80:] = 255
+        wrong[150:185, 55:95] = 80
+        correct = recorded.copy()
+        correct[:36] = 255
+        alignment = self.track.alignment.configure([replace(self.a, last=2)], (0., 0., 1., 1.))
+        with patch("slide_match.render_page", side_effect=[wrong, correct]):
+            idx = Index(self.track.folder, alignment, lambda *_: None)
+        scores, _ = idx._rank(recorded)
+        self.assertGreater(scores[0], scores[1])
+        hit = idx.match(recorded)
+        self.assertEqual(hit.page, Page(self.a.id, 2))
+        self.assertTrue(hit.review)
 
     def test_tiny_change_and_audio_tail(self):
         from slide_match import Index, detect, _signature
@@ -308,6 +462,7 @@ class VisualTests(unittest.TestCase):
                 s.prev.click()
                 self.assertFalse(s.follow.isChecked())
                 self.assertEqual(s.displayed, Page(self.b.id, 2))
+                wait(lambda: s.confirm.isEnabled())
                 s.confirm.click()
                 self.assertEqual(s.state.visits[2].page, Page(self.b.id, 2))
                 self.assertTrue(s.state.visits[2].manual)

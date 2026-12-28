@@ -240,7 +240,8 @@ class ExplanationPlayerTests(unittest.TestCase):
         root = Path(temp.name)
         video = root / "example.mp4"
         subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=black:s=320x240:r=10",
-                        "-t", "12", "-c:v", "libx264", str(video)], check=True)
+                        "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono",
+                        "-t", "12", "-c:v", "libx264", "-c:a", "aac", str(video)], check=True)
         a, b = root / "A.pdf", root / "B.pdf"
         make_pdf(a, [2, 4])
         make_pdf(b, [8, 10])
@@ -265,6 +266,191 @@ class ExplanationPlayerTests(unittest.TestCase):
                 return
             time.sleep(.01)
         self.fail("Player did not reach expected state")
+
+    def test_add_transcript_to_slide_project_and_match(self):
+        self.check_transcribe_slides(scanned=True)
+
+    def test_study_replay_return_and_personal_notes(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QInputDialog, QPushButton
+        from player import Player
+        track = ExplanationTrack(self.slides, [], link=self.raw)
+        track.accept(match(track))
+        try:
+            ui = Player(self.project, mpv_options={"vo": "null", "ao": "null"})
+        except (OSError, ImportError) as exc:
+            self.skipTest(f"libmpv unavailable: {exc}")
+        try:
+            ui.show()
+            reader = ui.study
+            self.wait(lambda: ui._loading is None)
+            self.assertTrue(reader.isVisible())
+            self.assertFalse(ui.surface.isVisible())
+            self.assertEqual(reader.pages, [Page(self.a.deck, 1), self.a, self.b, Page(self.b.deck, 2)])
+            reader.step(-1)
+            self.assertIsNone(reader.current)
+            self.assertFalse(reader.cards)
+            reader.leave.emit()
+            self.assertEqual(ui.explanations.displayed, Page(self.a.deck, 1))
+            self.assertIsNone(ui.explanations.current)
+            ui.study_btn.click()
+            reader.step(1)
+            self.wait(lambda: not reader.image.page.isNull())
+            self.assertEqual(reader.pages[reader.pick.currentIndex()], self.b)
+            controls = {b.text(): b for b in reader.cards[0].findChildren(QPushButton)}
+            with patch.object(QInputDialog, "getMultiLineText", return_value=("Check the example", True)):
+                controls["Add note"].click()
+                QTest.mouseClick(reader.image, Qt.RightButton, pos=reader.image.rect().center())
+            self.assertIn(0, reader.image.pins)
+            controls["Rewatch"].click()
+            self.wait(lambda: ui._loading is None)
+            self.assertTrue(ui.surface.isVisible())
+            self.assertTrue(ui.original)
+            self.assertEqual(ui.audition.key, "study")
+            self.assertEqual(ui.study_btn.text(), "Back to slides")
+            self.assertEqual(ui.study_btn.objectName(), "primary")
+            self.assertAlmostEqual(ui.position, 5, delta=.6)
+            ui.escape()
+            self.assertTrue(reader.isVisible())
+            self.assertEqual(reader.pick.currentIndex(), 2)
+            self.assertFalse(ui.running)
+            reader.leave.emit()
+            ui.study_btn.click()
+            self.assertIn("Check the example", reader.personal.values())
+            self.assertEqual(reader.pick.currentIndex(), 2)
+            self.assertIn(0, reader.image.pins)
+            QTest.mouseClick(reader.image, Qt.LeftButton, pos=reader.image.rect().center())
+            self.assertEqual(reader.selected, 0)
+            reader.cards[0].findChild(QPushButton, "watch").click()
+            self.wait(lambda: reader.isVisible())
+            self.assertFalse(ui.running)
+            self.assertEqual(reader.pick.currentIndex(), 2)
+        finally:
+            ui.close()
+
+    def test_general_discussion_keeps_last_visible_slide(self):
+        from player import Player
+        self.slides.change(replace(self.slides.alignment, visits=(
+            Visit(0, 3, self.a), Visit(3, 7, None), Visit(7, 12, self.b))))
+        track = ExplanationTrack(self.slides, [], link=self.raw)
+        track.accept(match(track))
+        for i in range(len(track.alignment.passages)):
+            track.change(track.alignment.assign(i, None))
+        try:
+            ui = Player(self.project, mpv_options={"vo": "null", "ao": "null"})
+        except (OSError, ImportError) as exc:
+            self.skipTest(f"libmpv unavailable: {exc}")
+        try:
+            ui.show()
+            self.assertIn("Page 2", ui.study.position.text())
+            ui.leave_study()
+            panel = ui.explanations
+            panel.sync(9)
+            self.assertEqual(panel.displayed, self.b)
+            panel.sync(5)
+            self.assertEqual(panel.displayed, self.a)
+            self.assertIsNone(panel.state.passages[panel.current].page)
+        finally:
+            ui.close()
+
+    def test_import_scan_and_match(self):
+        self.check_transcribe_slides(scanned=False)
+
+    def test_slide_scan_overlaps_transcription_and_preserves_completed_work(self):
+        from threading import Event
+        from pipeline import VideoSettings, process_video
+        from preview import ReviewSession
+        expected = self.slides.alignment
+        self.slides.change(Alignment(expected.decks, (Visit(0, self.slides.duration, None),)))
+        session = ReviewSession(self.project)
+        settings = VideoSettings(session.source, self.project.parent, transcript_only=True,
+                                 slide_project_digest=session.digest, move_video=False)
+        scanning, uploading = Event(), Event()
+        messages = []
+
+        def scan(video, stream, track, progress):
+            progress(40, "Scanning")
+            scanning.set()
+            if not uploading.wait(5):
+                raise RuntimeError("Transcription never started")
+            return expected
+
+        def transcribe(settings, info, raw, report, key):
+            self.assertTrue(scanning.wait(5))
+            report(.5, "Transcribing")
+            uploading.set()
+            shutil.copyfile(self.raw, raw)
+
+        with patch("slide_match.scan", side_effect=scan) as local, \
+                patch("pipeline._transcribe", side_effect=transcribe) as cloud:
+            process_video(settings, lambda pct, text: messages.append(text), api_key="test")
+            local.assert_called_once()
+            cloud.assert_called_once()
+        self.assertIn("Transcribing · Matching slides 40%", messages)
+        reopened = ReviewSession(self.project)
+        self.assertEqual(SlideTrack(self.project, reopened.data["source"]).alignment, expected)
+        self.assertEqual(len(reopened.data["words"]), len(self.words))
+
+    def test_slide_failure_keeps_transcript_without_retrying_gemini(self):
+        from pipeline import VideoSettings, process_video
+        from preview import ReviewSession
+        self.slides.change(Alignment(self.slides.alignment.decks, (Visit(0, self.slides.duration, None),)))
+        before = self.slides.path.read_bytes()
+        session = ReviewSession(self.project)
+        settings = VideoSettings(session.source, self.project.parent, transcript_only=True,
+                                 slide_project_digest=session.digest, move_video=False)
+        warnings = []
+        with patch("slide_match.scan", side_effect=ValueError("PDF unavailable")), \
+                patch("pipeline._transcribe", side_effect=lambda *a: shutil.copyfile(self.raw, a[2])) as cloud:
+            process_video(settings, lambda *_: None, api_key="test", warning=warnings.append)
+            cloud.assert_called_once()
+        self.assertIn("PDF unavailable", warnings[0])
+        self.assertEqual(self.slides.path.read_bytes(), before)
+        self.assertEqual(len(ReviewSession(self.project).data["words"]), len(self.words))
+
+    def check_transcribe_slides(self, scanned):
+        from PySide6.QtWidgets import QMessageBox
+        from new_video import NewVideoDialog
+        from pipeline import process_video
+        from player import Player
+        expected = self.slides.alignment
+        if not scanned:
+            self.slides.change(Alignment(expected.decks, (Visit(0, self.slides.duration, None),)))
+        try:
+            ui = Player(self.project, mpv_options={"vo": "null", "ao": "null"})
+        except (OSError, ImportError) as exc:
+            self.skipTest(f"libmpv unavailable: {exc}")
+        original = self.slides.path.read_bytes()
+        def import_saved(dialog):
+            self.assertFalse(dialog.video_picker.isEnabled())
+            self.assertFalse(dialog.folder_picker.isEnabled())
+            dialog.transcript.setCurrentIndex(1)
+            dialog.raw.setText(str(self.raw))
+            settings = dialog.settings()
+            self.assertFalse(settings.move_video)
+            dialog.timeline = process_video(settings, lambda *_: None)
+            return 1
+        try:
+            with patch.object(QMessageBox, "warning") as warn, patch.object(NewVideoDialog, "exec", import_saved), \
+                    patch("slide_match.scan", return_value=expected) as scan:
+                ui.show()
+                self.wait(lambda: ui._loading is None)
+                ui.select_section(2)
+                self.assertTrue(ui.explanations.transcribe.isVisible())
+                ui.explanations.transcribe.click()
+                self.wait(lambda: ui.matching is None)
+                warn.assert_not_called()
+                self.assertTrue(ui.explanations.ready)
+                self.assertFalse(ui.slides_only)
+                self.assertTrue(ui.session.source.is_file())
+                self.assertEqual(scan.call_count, int(not scanned))
+                if scanned:
+                    self.assertEqual(self.slides.path.read_bytes(), original)
+                self.assertTrue(ui.open_project(self.project))
+                self.assertTrue(ui.explanations.ready)
+        finally:
+            ui.close()
 
     def test_match_preview_lock_split_review_reopen_and_undo(self):
         from PySide6.QtCore import Qt
@@ -294,6 +480,8 @@ class ExplanationPlayerTests(unittest.TestCase):
                 self.wait(lambda: ui.matching is None)
                 warn.assert_not_called()
                 self.assertTrue(x.ready)
+                self.assertTrue(ui.study.isVisible())
+                ui.leave_study()
                 self.assertTrue(x.notes.isVisible())
                 self.assertFalse(x.notes.isEnabled())
                 self.assertTrue(x.read.isEnabled())

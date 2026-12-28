@@ -3,7 +3,7 @@
 from PySide6.QtCore import QAbstractListModel, QModelIndex, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import QPushButton, QStyledItemDelegate, QStyle, QToolTip, QWidget
+from PySide6.QtWidgets import QCheckBox, QPushButton, QStyledItemDelegate, QStyle, QToolTip, QWidget
 
 MINT = "#5ee4c5"
 VIOLET = "#bba5ff"
@@ -108,6 +108,13 @@ def icon(name, color=TEXT):
     QSvgRenderer(svg.encode()).render(painter)
     painter.end()
     return QIcon(pix)
+
+
+def move_video_option():
+    option = QCheckBox("Move the original video into this folder")
+    option.setChecked(True)
+    option.setToolTip("Uncheck if another project needs the video at its current path. Audio-only files stay in place.")
+    return option
 
 
 def button(text, fn, glyph=None, tip=None, style="", color=TEXT):

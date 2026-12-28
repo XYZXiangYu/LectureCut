@@ -30,9 +30,10 @@ from player_widgets import (
     AMBER, MINT, SOFT, STYLE, VIOLET, RowPainter, Rows, Ruler, button, icon, stamp, time_range,
 )
 from preview import ReviewSession, merge_silence_rows
+from study_view import StudyView
 from render import export_paths, export_timeline
 from semantic import is_semantic
-from slide_panel import SlidePanel
+from slide_panel import PageCache, SlidePanel
 from subtitle_builder import WordTiming, group_words_into_cues, transcript_text
 
 
@@ -201,6 +202,8 @@ class Player(QMainWindow):
         self.timer = QTimer(self, interval=16, timerType=Qt.PreciseTimer)
         self.timer.timeout.connect(self.tick)
         self.start_session()
+        if self.explanations.ready and not self.explanations.track.stale:
+            self.open_study()
         self.timer.start()
 
     @property
@@ -228,6 +231,9 @@ class Player(QMainWindow):
         head.addWidget(self.title, 1)
         self.status = label("", "sub")
         head.addWidget(self.status)
+        self.study_btn = button("Study slides", self.open_study, "slides", "Read slides and rewatch explanations",
+                                "primary", "#10322d")
+        head.addWidget(self.study_btn)
         head.addSpacing(5)
         self.undo = button("", lambda: self.history(False), "undo", "Undo   Ctrl+Z", "flat")
         self.redo = button("", lambda: self.history(True), "redo", "Redo   Ctrl+Y", "flat")
@@ -276,6 +282,11 @@ class Player(QMainWindow):
         self.split.setHandleWidth(14)
         body, layout = box(margin=16)
         layout.addWidget(self.split)
+        self.study = StudyView()
+        self.study.hide()
+        self.study.replay.connect(self.rewatch)
+        self.study.leave.connect(self.leave_study)
+        layout.addWidget(self.study)
         outer.addWidget(body, 1)
         main, left = box(True, spacing=9)
         self.split.addWidget(main)
@@ -382,6 +393,9 @@ class Player(QMainWindow):
         panel.addWidget(self.footer)
         left.addWidget(self.panel)
         self._inspector()
+        self.page_cache = PageCache(self)
+        for view in (self.study.image, self.slides.image, self.explanations.image):
+            view.cache = self.page_cache
         left.addWidget(self.slides.footer)
         left.addWidget(self.explanations.footer)
         self.split.setStretchFactor(0, 1)
@@ -403,6 +417,10 @@ class Player(QMainWindow):
         self.explanations.play.connect(self.preview_explanation)
         self.explanations.pause.connect(lambda: self.set_running(False))
         self.explanations.show_slides.connect(lambda: self.select_section(1))
+        self.explanations.request_transcription.connect(self.transcribe_slides)
+        self.explanations.matched.connect(self.open_study)
+        self.explanations.busy.connect(self.study_btn.setDisabled)
+        self.slides.busy.connect(self.study_btn.setDisabled)
         self.slides.busy.connect(self.section.button(2).setDisabled)
         self.explanations.busy.connect(self.section.button(1).setDisabled)
         aside.addWidget(self.explanations, 1)
@@ -506,6 +524,7 @@ class Player(QMainWindow):
             self.slides.sync(self.source_position(), force=True)
         elif index == 2:
             self.explanations.refresh(self.source_position())
+            self.study_btn.setVisible(bool(self.slides.track and self.slides.state.decks))
         self.split.setSizes([650, 540] if show else [940, 365])
 
     @property
@@ -521,6 +540,51 @@ class Player(QMainWindow):
                          prior.return_source if prior else self.source_position(),
                          prior.return_original if prior else self.original,
                          prior.return_running if prior else self.running)
+        self.load(start, True, True, trial)
+
+    def show_study(self, reading):
+        if reading:
+            self.set_running(False)
+        self.split.setVisible(not reading)
+        self.header.setVisible(not reading and not self.isFullScreen())
+        self.study.setVisible(reading)
+        self.study_btn.setText("Study slides")
+
+    def open_study(self):
+        if self.matching:
+            return
+        if self.audition and self.audition.key == "study":
+            self.finish_preview()
+            return
+        self.select_section(2)
+        if not self.explanations.ready:
+            return
+        if self.explanations.track.stale:
+            QMessageBox.information(self, "Rematch needed", "Rematch the transcript to update the slide assignments.")
+            return
+        if self.audition:
+            self.finish_preview()
+        try:
+            self.study.bind(self.explanations, self.source_position())
+        except (ValueError, KeyError, TypeError, OSError) as exc:
+            QMessageBox.warning(self, "Could not open study slides", str(exc))
+            return
+        self.show_study(True)
+
+    def leave_study(self):
+        self.show_study(False)
+        self.select_section(2)
+        if self.study.current is not None:
+            self.explanations.go(self.study.current)
+        else:
+            page = self.study.pages[self.study.pick.currentIndex()]
+            combo = self.explanations.filter
+            combo.setCurrentIndex(next(i for i in range(combo.count()) if combo.itemData(i) == page))
+            self.explanations.filter_changed()
+
+    def rewatch(self, start, end):
+        self.show_study(False)
+        trial = Audition("study", (), end + .25, start, self.original, False)
         self.load(start, True, True, trial)
 
     def section_history(self, redo):
@@ -561,12 +625,22 @@ class Player(QMainWindow):
                             else self.slide_key(self.slides.next_review),
                 "Ctrl+K": self.key_btn.click}
         for key, fn in keys.items():
-            QShortcut(QKeySequence(key), self, activated=fn)
+            QShortcut(QKeySequence(key), self, activated=lambda k=key, action=fn: self.shortcut(k, action))
+
+    def shortcut(self, key, action):
+        if self.study.isHidden() or key in ("Ctrl+O", "Ctrl+N"):
+            action()
+        elif key in ("Left", "Right"):
+            self.study.step(1 if key == "Right" else -1)
+        elif key == "Escape":
+            self.leave_study()
 
     def remember_position(self):
         if self.preferences is None:
             return
-        if self.audition:
+        if not self.study.isHidden() and self.study.current is not None:
+            source = self.explanations.track.starts[self.explanations.state.passages[self.study.current].start]
+        elif self.audition:
             source = self.audition.return_source
         else:
             source = 0. if self.at_end else self.source_position()
@@ -591,6 +665,8 @@ class Player(QMainWindow):
 
     def start_session(self, source=None):
         self.throttle.stop()
+        self.page_cache.reset()
+        self.show_study(False)
         self.slides_only = self.session.data.get("stage") == "slides"
         self.transcript_only = self.slides_only or self.session.data.get("stage") == "transcript"
         self.audio_only = self.session.data["source"].get("video_stream", 0) is None
@@ -607,6 +683,7 @@ class Player(QMainWindow):
         self.section.button(0).setVisible(not self.slides_only)
         self.slides.open(self.session)
         self.explanations.open(self.session, self.slides.track)
+        self.study_btn.setVisible(bool(self.slides.track and self.slides.state.decks))
         self.search.setPlaceholderText("Find text or time" if self.transcript_only else "Find text, time, reason or cut ID")
         self.compare.setVisible(not self.transcript_only and not self.isFullScreen())
         self.panel.setVisible(not self.transcript_only and not self.isFullScreen())
@@ -863,6 +940,7 @@ class Player(QMainWindow):
         self.original = original
         self.mode.button(int(original)).setChecked(True)
         self.audition = audition
+        self.study_btn.setText("Back to slides" if audition and audition.key == "study" else "Study slides")
         self.explanations.listen.setText("Stop" if audition and audition.key == "explanation" else "Play passage")
         self.last_jump = None
         self.at_end = False
@@ -898,6 +976,7 @@ class Player(QMainWindow):
     def seek(self, pos):
         self.setFocus()
         self.audition = None
+        self.study_btn.setText("Study slides")
         self.explanations.listen.setText("Play passage")
         self.actions()
         self.last_jump = None
@@ -938,6 +1017,10 @@ class Player(QMainWindow):
     def finish_preview(self):
         trial = self.audition
         self.load(trial.return_source, trial.return_original, trial.return_running)
+        if trial.key == "study":
+            if self.isFullScreen():
+                self.fullscreen()
+            self.show_study(True)
 
     def sync_restore(self):
         self.recover.setEnabled(self.last_jump is not None)
@@ -1282,6 +1365,21 @@ class Player(QMainWindow):
         dialog.exec()
         dialog.deleteLater()
 
+    def transcribe_slides(self):
+        if self.matching or self.export_job or not self.slides_only:
+            return
+        if not self.explanations.can_transcribe:
+            QMessageBox.information(self, "No audio", "This video has no audio track. Link a timed transcript instead.")
+            return
+        self.set_running(False)
+        source = self.source_position()
+        dialog = NewVideoDialog(self, transcript_only=True, slide_session=self.session)
+        if dialog.exec() and self.open_project(dialog.timeline, source=source):
+            self.select_section(2)
+            if self.explanations.match.isEnabled() and not self.explanations.ready:
+                self.explanations.run()
+        dialog.deleteLater()
+
     def create_edit(self):
         if self.export_job or not self.transcript_only or self.matching or self.slides_only:
             return
@@ -1299,8 +1397,13 @@ class Player(QMainWindow):
         if not self.confirm_changes():
             return
         dialog = ProjectDialog(self)
-        if dialog.exec() and self.open_project(dialog.timeline) and dialog.processed:
-            self.show_results(dialog.timeline.parent)
+        if dialog.exec() and self.open_project(dialog.timeline):
+            if dialog.transcribe_slides:
+                self.transcribe_slides()
+            elif self.explanations.ready and not self.explanations.track.stale:
+                self.open_study()
+            elif dialog.processed:
+                self.show_results(dialog.timeline.parent)
         dialog.deleteLater()
 
     def open_file(self):
@@ -1309,7 +1412,8 @@ class Player(QMainWindow):
                                               "Projects and timelines (*.json)")
         if not path or not self.confirm_changes():
             return
-        self.open_project(Path(path))
+        if self.open_project(Path(path)) and self.explanations.ready and not self.explanations.track.stale:
+            self.open_study()
 
     def open_project(self, path, *, source=None):
         if self.matching:
@@ -1355,6 +1459,8 @@ class Player(QMainWindow):
         self.remember_position()
         self.timer.stop()
         self._closed = True
+        self.page_cache.reset()
+        self.page_cache.pool.waitForDone()
         self.mpv.terminate()
         event.accept()
 
@@ -1364,6 +1470,7 @@ def main(path: Path | None = None) -> int:
     app.setApplicationName("Lecture Cut")
     preferences = QSettings("LectureCut", "LectureCut")
     processed = False
+    transcribe_slides = False
     automatic = path is None
     if path is None:
         last = preferences.value("lastTimeline", "", type=str)
@@ -1378,6 +1485,7 @@ def main(path: Path | None = None) -> int:
                 return 0
             path = dialog.timeline
             processed = dialog.processed
+            transcribe_slides = dialog.transcribe_slides
         try:
             player = Player(path, preferences=preferences)
             break
@@ -1389,6 +1497,8 @@ def main(path: Path | None = None) -> int:
             QMessageBox.critical(None, "Could not open Lecture Cut", str(exc))
             return 1
     player.show()
+    if transcribe_slides:
+        QTimer.singleShot(0, player.transcribe_slides)
     if processed:
         player.show_results(path.parent)
     return app.exec()

@@ -148,6 +148,8 @@ class ExplanationPanel(QWidget):
     pause = Signal()
     busy = Signal(bool)
     show_slides = Signal()
+    request_transcription = Signal()
+    matched = Signal()
 
     def __init__(self):
         super().__init__()
@@ -179,7 +181,9 @@ class ExplanationPanel(QWidget):
         self.intro = note("")
         setup.addWidget(self.intro)
         self.link = button("Link timed transcript", self.link_transcript, "open")
+        self.transcribe = button("Transcribe this video", self.request_transcription.emit, "captions", style="primary")
         self.setup = button("Open Slides", lambda: self.show_slides.emit(), "slides")
+        setup.addWidget(self.transcribe)
         setup.addWidget(self.link)
         setup.addWidget(self.setup)
         setup.addStretch()
@@ -256,6 +260,8 @@ class ExplanationPanel(QWidget):
     def open(self, session, slides):
         self.slide_track = slides
         self.builtin = session.data["words"]
+        self.can_transcribe = (session.data.get("stage") == "slides"
+                               and session.data["source"].get("audio_stream") is not None)
         self.track = None
         self.error = ""
         self.verified.clear()
@@ -307,6 +313,7 @@ class ExplanationPanel(QWidget):
         words = bool(self.track and self.track.words)
         visits = bool(self.slide_track and any(v.page for v in self.slides.visits))
         self.link.setVisible(bool(self.slide_track and not self.builtin and not words))
+        self.transcribe.setVisible(bool(self.can_transcribe and self.track and not words and not self.error))
         self.setup.setVisible(not visits)
         self.notes.setVisible(ready)
         self.back.setEnabled(bool(self.track and self.track.undo and not self.job))
@@ -321,6 +328,9 @@ class ExplanationPanel(QWidget):
             if self.error:
                 info.append(self.error)
             elif not words:
+                if self.can_transcribe:
+                    info.append("Transcribe this video with Gemini or import saved words. "
+                                "Matching to your slides runs locally.")
                 info.append("Link a LectureCut project, timeline or raw JSON with timestamps for each word. "
                             "For raw transcripts, check that the recording and start time match.")
             if not visits:
@@ -347,7 +357,7 @@ class ExplanationPanel(QWidget):
         self.filter.addItem("Confirmed", "manual")
         self.filter.addItem("General discussion", "general")
         pages = Counter(page for p in passages for page in (p.page, *p.related) if page)
-        for page in sorted(pages, key=lambda p: (self.numbers.get(p.deck, 0), p.number)):
+        for page in dict.fromkeys([*self.slides.all_pages(), *pages]):
             self.filter.addItem(f"{self.name(page)}  ·  {pages[page]}", page)
         self.filter.setCurrentIndex(next((i for i in range(self.filter.count())
                                           if self.filter.itemData(i) == mode), 0))
@@ -394,9 +404,14 @@ class ExplanationPanel(QWidget):
             widget.setEnabled(p is not None and not self.job)
         self.read.setEnabled(p is not None)
         if p is None:
-            self.displayed = None
-            self.image.display(message="No passages match this filter.")
-            self.title.setText("Choose another filter to see passages.")
+            mode = self.filter.currentData()
+            self.displayed = mode if isinstance(mode, Page) else None
+            if self.displayed:
+                self.preview(self.image, self.displayed)
+                self.title.setText(f"{self.name(mode)}  ·  No transcript passages")
+            else:
+                self.image.display(message="No passages match this filter.")
+                self.title.setText("Choose another filter to see passages.")
             for widget in (self.when, self.screen, self.text, self.why):
                 widget.clear()
             return
@@ -418,11 +433,21 @@ class ExplanationPanel(QWidget):
         self.why.setText(f"{category}   ·   {p.reason}")
         self.why.setStyleSheet("color:" + (VIOLET if p.manual else AMBER if p.review else MINT))
         self.why.setToolTip(self.why.text())
-        if self.displayed != p.page or p.page is None:
+        if p.page is None:
+            self.show_context(self.track.starts[p.start])
+        elif self.displayed != p.page:
             self.displayed = p.page
             self.preview(self.image, p.page)
 
-    def preview(self, view, page):
+    def show_context(self, seconds):
+        page = self.slides.context_page(seconds)
+        if page:
+            self.screen.setText("Last visible slide   " + self.name(page))
+        if self.displayed != page or page is None:
+            self.displayed = page
+            self.preview(self.image, page)
+
+    def preview(self, view, page, nearby=()):
         if not page:
             view.display(message="General discussion · No assigned slide")
             return
@@ -433,7 +458,7 @@ class ExplanationPanel(QWidget):
             if deck not in self.verified:
                 deck.verify(self.track.folder)
                 self.verified.add(deck)
-            view.render(self.track.folder / deck.path, page.number)
+            view.render(self.track.folder / deck.path, page.number, nearby)
         except Exception as exc:
             view.display(message=str(exc))
 
@@ -458,6 +483,8 @@ class ExplanationPanel(QWidget):
         i = self.track.at_time(t)
         if i != self.current and i in self.rows:
             self.select(i)
+        if i == self.current and self.state.passages[i].page is None:
+            self.show_context(t)
 
     def go(self, i):
         if i not in self.rows:
@@ -605,6 +632,7 @@ class ExplanationPanel(QWidget):
 
     def finished(self):
         job, self.job = self.job, None
+        first_match = not self.ready
         self.progress.hide()
         if job.result is not None and not job.cancelled:
             try:
@@ -615,4 +643,6 @@ class ExplanationPanel(QWidget):
         self.busy.emit(False)
         if job.error and not job.cancelled:
             QMessageBox.warning(self, "Could not match transcript", job.error)
+        elif first_match and job.result is not None and not job.cancelled:
+            self.matched.emit()
         job.deleteLater()

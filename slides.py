@@ -133,6 +133,17 @@ class Alignment:
     crop: tuple[float, ...] = ()  # normalized left, top, right, bottom or auto
     scanned: bool = False
 
+    def all_pages(self):
+        """Page limits constrain matching, not browsing."""
+        return [Page(d.id, n) for d in self.decks for n in range(1, d.count + 1)]
+
+    def context_page(self, seconds):
+        """Last visible page at this recording time, independent of navigation history."""
+        for i in range(at(self.visits, seconds), -1, -1):
+            if self.visits[i].page:
+                return self.visits[i].page
+        return None
+
     def validate(self, duration):
         if type(self.scanned) is not bool or not math.isfinite(duration) or duration <= 0:
             raise ValueError("Invalid slide timeline.")

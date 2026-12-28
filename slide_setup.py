@@ -6,11 +6,11 @@ from pathlib import Path
 from PySide6.QtCore import QRect, Qt
 from PySide6.QtGui import QColor, QImage, QPainter, QPen
 from PySide6.QtWidgets import (
-    QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QScrollArea,
+    QCheckBox, QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QScrollArea,
     QSizePolicy, QSpinBox, QVBoxLayout, QWidget,
 )
 
-from player_widgets import MINT, STYLE, button
+from player_widgets import MINT, STYLE, button, move_video_option
 from slides import Deck, create_project
 
 
@@ -44,7 +44,7 @@ class NewSlidesDialog(QDialog):
         layout.setContentsMargins(22, 18, 22, 18)
         layout.setSpacing(11)
         layout.addWidget(QLabel("Match slides to video", objectName="brand"))
-        layout.addWidget(note("Works offline. The video and PDFs stay in place. No transcript is needed."))
+        layout.addWidget(note("Works offline without a transcript. PDFs stay in their original locations."))
         self.video = QLineEdit(placeholderText="Choose a lecture video")
         self.folder = QLineEdit(placeholderText="New or empty project folder")
         self.pdfs = QLineEdit(placeholderText="One or more PDFs")
@@ -52,6 +52,12 @@ class NewSlidesDialog(QDialog):
         row(layout, self.video, button("Video…", self.choose_video))
         row(layout, self.pdfs, button("PDFs…", self.choose_decks))
         row(layout, self.folder, button("Folder…", self.choose_folder))
+        self.move_video = move_video_option()
+        layout.addWidget(self.move_video)
+        self.transcribe = QCheckBox("Transcribe with Gemini and match the transcript to slides")
+        layout.addWidget(self.transcribe)
+        layout.addWidget(note("Optional. Review audio upload and API usage before starting. "
+                              "Leave unchecked to work offline."))
         layout.addWidget(note("All pages are eligible. You can limit the page range for each PDF in Slides."))
         row(layout, None, button("Cancel", self.reject), button("Create project", self.create,
                                                               style="primary"))
@@ -89,6 +95,10 @@ class NewSlidesDialog(QDialog):
             if not self.paths or not self.video.text().strip() or not self.folder.text().strip():
                 raise ValueError("Select a video, at least one PDF and a project folder.")
             self.project = create_project(self.video.text(), self.paths, self.folder.text())
+            if self.move_video.isChecked():
+                from pipeline import file_project_video
+                file_project_video(self.video.text(), self.project,
+                                   lambda msg: QMessageBox.warning(self, "Video move incomplete", msg))
         except Exception as exc:
             QMessageBox.warning(self, "Could not create project", str(exc))
             return

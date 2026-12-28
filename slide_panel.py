@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import QSignalBlocker, Qt, QThread, Signal
+from PySide6.QtCore import QObject, QSignalBlocker, Qt, QThread, QThreadPool, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QDialog, QFrame, QLabel, QListWidget, QListWidgetItem,
@@ -49,8 +50,104 @@ class MatchJob(QThread):
             self.error = str(exc) or type(exc).__name__
 
 
+def page_image(path, number, size):
+    data = render_page(path, number, size)
+    h, w, channels = data.shape
+    fmt = QImage.Format_BGR888 if channels == 3 else QImage.Format_RGB32
+    return QImage(data.data, w, h, data.strides[0], fmt).copy()
+
+
+class PageCache(QObject):
+    """One PDF worker per player. Superseded navigation never queues a backlog."""
+    rendered = Signal(object, object)
+    preview, full = 512, 1600
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.pool = QThreadPool(self)
+        self.pool.setMaxThreadCount(1)
+        self.cache = OrderedDict()
+        self.pending = {}
+        self.active = None
+        self.rendered.connect(self.complete, Qt.QueuedConnection)
+
+    def request(self, view, path, number, nearby):
+        stat = path.stat()
+        source = (path, stat.st_mtime_ns, stat.st_size)
+        view.display(message="Loading slide…")
+        key = (source, number)
+        view.requested = key
+        for size in (self.full, self.preview):
+            cached = (key, size)
+            if cached in self.cache:
+                self.cache.move_to_end(cached)
+                view.present(self.cache[cached])
+                break
+        # Show a fast first image on a miss. Prepare near pages before refining them.
+        neighbors = [(source, n) for n in nearby]
+        self.pending[view] = [(key, self.preview)] if view.page.isNull() else []
+        self.pending[view] += [(k, self.preview) for k in neighbors]
+        self.pending[view] += [(k, self.full) for k in [key, *neighbors]]
+        self.pump()
+
+    def pump(self):
+        if self.active is not None:
+            return
+        choices = []
+        for view, jobs in self.pending.items():
+            while jobs and jobs[0] in self.cache:
+                jobs.pop(0)
+            if jobs:
+                key, size = jobs[0]
+                priority = (not view.isVisible(), not view.page.isNull(), size, key != view.requested)
+                choices.append((priority, jobs[0]))
+        if not choices:
+            return
+        _, job = min(choices, key=lambda item: item[0])
+        self.active = job
+        ((path, _, _), number), size = job
+
+        def render():
+            try:
+                result = page_image(path, number, size)
+            except Exception as exc:
+                result = str(exc) or type(exc).__name__
+            self.rendered.emit(job, result)
+
+        self.pool.start(render)
+
+    def complete(self, job, result):
+        self.active = None
+        key, size = job
+        if not self.pending:
+            return
+        if isinstance(result, QImage):
+            self.cache[job] = result
+            # Keep recent full-resolution pages and a larger set of small previews.
+            limit = 12 if size == self.full else 48
+            same = [item for item in self.cache if item[1] == size]
+            if len(same) > limit:
+                del self.cache[same[0]]
+        for view, jobs in list(self.pending.items()):
+            if job in jobs:
+                jobs.remove(job)
+            if view.requested != key:
+                continue
+            if isinstance(result, QImage):
+                if size == self.full or view.page.isNull():
+                    view.present(result)
+            elif size == self.full and view.page.isNull():
+                view.display(message=result)
+        self.pump()
+
+    def reset(self):
+        self.pending.clear()
+        self.cache.clear()
+
+
 class PageView(QWidget):
     clicked = Signal()
+    available = Signal(bool)
 
     def __init__(self):
         super().__init__()
@@ -59,18 +156,28 @@ class PageView(QWidget):
         self.setCursor(Qt.PointingHandCursor)
         self.page = QPixmap()
         self.message = ""
+        self.cache = self.requested = None
 
     def display(self, pixmap=None, message=""):
+        if self.cache:
+            self.cache.pending.pop(self, None)
+        self.requested = None
         self.page = pixmap or QPixmap()
         self.message = message
+        self.available.emit(not self.page.isNull())
         self.update()
 
-    def render(self, path, number):
-        data = render_page(path, number, 1600)
-        h, w, channels = data.shape
-        fmt = QImage.Format_BGR888 if channels == 3 else QImage.Format_RGB32
-        image = QImage(data.data, w, h, data.strides[0], fmt)
-        self.display(QPixmap.fromImage(image))
+    def present(self, image):
+        self.page = QPixmap.fromImage(image)
+        self.message = ""
+        self.available.emit(True)
+        self.update()
+
+    def render(self, path, number, nearby=()):
+        if self.cache:
+            self.cache.request(self, path, number, nearby)
+        else:
+            self.present(page_image(path, number, PageCache.full))
 
     def enlarge(self, title):
         if self.page.isNull():
@@ -81,10 +188,18 @@ class PageView(QWidget):
         layout = QVBoxLayout(dialog)
         view = PageView()
         view.display(self.page)
+        requested = self.requested
+
+        def refine(ready):
+            if ready and requested is not None and self.requested == requested:
+                view.display(self.page)
+
+        self.available.connect(refine)
         view.clicked.connect(dialog.accept)
         layout.addWidget(view)
         dialog.resize(self.window().size())
         dialog.exec()
+        self.available.disconnect(refine)
         dialog.deleteLater()
 
     def paintEvent(self, _):
@@ -259,6 +374,11 @@ class SlidePanel(QWidget):
         self.back = button("", lambda: self.history(), "undo", "Undo slide change", "flat")
         self.forward = button("", lambda: self.history(True), "redo", "Redo slide change", "flat")
         row(footer, self.saves, None, self.back, self.forward)
+        self.image.available.connect(self.page_ready)
+
+    def page_ready(self, available):
+        self.set_here.setEnabled(available and not self.job)
+        self.confirm.setEnabled(available and not self.job)
 
     @property
     def state(self):
@@ -418,16 +538,16 @@ class SlidePanel(QWidget):
         self.locations = [i for i, v in enumerate(self.state.visits) if v.page == page]
         self.jump.setText(f"{len(self.locations)} visits" if len(self.locations) != 1 else "1 visit")
         self.jump.setEnabled(bool(self.locations))
-        self.set_here.setEnabled(not self.job)
-        self.confirm.setEnabled(not self.job)
         if page == self.displayed:
+            self.page_ready(not self.image.page.isNull())
             return
         self.displayed = page
         try:
             if deck not in self.verified:
                 deck.verify(self.track.folder)
                 self.verified.add(deck)
-            self.image.render(self.track.folder / deck.path, page.number)
+            nearby = [n for n in (page.number+1, page.number-1) if deck.first <= n <= deck.last]
+            self.image.render(self.track.folder / deck.path, page.number, nearby)
         except Exception as exc:
             self.image.display(message=str(exc))
             self.set_here.setEnabled(False)
