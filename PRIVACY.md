@@ -18,7 +18,7 @@ New desktop projects move the original video into the project folder by default.
 
 **Transcribe** saves the complete recording's text and captions locally. **Create edit** reuses the saved transcription and preserves those originals. **Copy full transcript** places all speech on the system clipboard, including passages hidden by search or removed from the edit. Check clipboard history and sync settings before copying sensitive material.
 
-**Study slides** reads saved annotations locally. Personal notes and pin positions are stored in `study_notes.json` beside the project, without changing your PDF. Keep this file private with your transcript.
+**Study slides** reads compatible saved annotations from `annotations.json` locally. Personal notes and pin positions are stored in `study_notes.json` beside the project, without changing your PDF. Include these files when backing up notes. Keep the app's separate `.env` file out of shared copies and project archives.
 
 ## Optional Google Gemini requests
 

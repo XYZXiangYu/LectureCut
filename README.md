@@ -1,10 +1,10 @@
 # LectureCut
 
-**Match a video to PDF slides offline, without an API key or transcript.** Editing with a matching saved transcript also works offline. You'll need your own [Google AI Studio API key](https://aistudio.google.com/apikey) for Gemini transcription or speech cut suggestions. Press **Ctrl+K** in the player, paste your key and choose **Save key** to reuse it across launches. [How keys are stored](PRIVACY.md#keeping-your-key-private)
+**Study a lecture from its slides and replay the moments you want to hear again.** Match a video to PDF pages offline, then add a timed transcript to read the explanation for each page. You can browse the entire deck, including pages the lecturer skipped.
 
 Get a copy-ready transcript and synchronized subtitles from audio or video. You can also shorten pauses, review speech cuts and export an edited MP4.
 
-**[Install LectureCut on Windows](INSTALL.md)** · [Full guide](GUIDE.md) · [Privacy](PRIVACY.md)
+**[Install LectureCut on Windows](INSTALL.md)** · [Update an existing installation](INSTALL.md#updating-lecturecut) · [Full guide](GUIDE.md) · [Privacy](PRIVACY.md)
 
 > **Tip:** Ask your favourite AI assistant to review this repository for security issues before you install it. If you get stuck during setup, share the error message and ask for help. Leave out API keys and private data.
 
@@ -26,7 +26,14 @@ Choose **Match slides**, select a video and one or more PDFs, then click **Creat
 
 ### Match the lecture transcript to each page
 
-For a slide project with audio, choose **Explanations → Transcribe this video** to add a Gemini transcription or import saved words and match them automatically. Select **Transcribe with Gemini** during **Match slides** setup to scan the video locally while Gemini transcribes the audio. LectureCut matches the words to pages once both finish. Gemini requires your approval before uploading audio. To reuse an external transcript, choose **Link timed transcript**. For projects that already have timed words, choose **Match transcript**. Use **Page text** to read or copy the passages for a page. [Review and correct explanations](GUIDE.md#match-the-transcript-to-slides) offline without an API key.
+| Starting point | What to do |
+|---|---|
+| New video with audio and PDFs | Select **Transcribe with Gemini** during slide setup. After approval, LectureCut scans the video locally while Gemini transcribes the audio, then matches the words to pages. |
+| Slide project with a saved transcript | Choose **Explanations → Link timed transcript** to keep the file in place, or **Transcribe this video → Use saved transcript** to import it offline. |
+| Slide project without a transcript | Choose **Explanations → Transcribe this video** and review the upload prompt. |
+| Project with timed words and matched slides | Choose **Explanations → Match transcript**. Use **Page text** to read or copy the passages for a page. |
+
+[Review and correct explanations](GUIDE.md#match-the-transcript-to-slides) offline. Only Gemini transcription and new AI speech cut suggestions require your own [Google AI Studio API key](https://aistudio.google.com/apikey). Press **Ctrl+K**, paste the key and press **Enter** to save it in the local `.env` file. [How keys are stored](PRIVACY.md#keeping-your-key-private)
 
 **[Study slides](GUIDE.md#study-slides)** opens after matching. Read saved annotations or timed passages alongside each slide, pin personal notes and select **Rewatch** to replay the original excerpt. Automatic note generation remains disabled during testing.
 
@@ -60,6 +67,23 @@ LectureCut remembers your place in each project and reopens the last one paused 
 - [Review cuts and export](GUIDE.md#preview-restore-and-export-in-lecture-cut)
 - [Edit offline from the command line](GUIDE.md#edit-a-video-offline)
 - [Generate subtitles without editing video](GUIDE.md#transcription-and-standalone-subtitles)
+
+## Repository layout
+
+Run `player.py`, `edit.py` or `transcribe.py` from the repository root. These launchers keep existing shortcuts and commands working. The application code lives in [lecturecut](lecturecut/).
+
+| Folder | What belongs here |
+|---|---|
+| [lecturecut/ui](lecturecut/ui/) | Player, study view, panels, dialogs and shared Qt widgets |
+| [lecturecut/slides](lecturecut/slides/) | PDF pages, video frame matching and transcript alignment |
+| [lecturecut/editing](lecturecut/editing/) | Timeline, cuts, preview timing and export |
+| [lecturecut/gemini](lecturecut/gemini/) | Transcription, speech cut suggestions, request limits and API keys |
+| [lecturecut/subtitles](lecturecut/subtitles/) | Word timing, caption grouping and subtitle formats |
+| [tests](tests/) | Automated tests for the application and desktop workflows |
+
+[pipeline.py](lecturecut/pipeline.py) coordinates processing across features. [media.py](lecturecut/media.py) handles shared media operations. [paths.py](lecturecut/paths.py) locates the application root, where local settings such as `.env` stay.
+
+Run `python -m unittest discover` from the repository root, or run one suite with `python -m unittest tests.test_slides`.
 
 ## License
 

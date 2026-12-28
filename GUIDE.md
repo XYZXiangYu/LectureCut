@@ -286,6 +286,11 @@ python transcribe.py --resume "YOUR_INTERACTION_ID" --save-raw podcast.json -o p
 ```
 
 ## Run tests
+
+From the folder containing the launchers, use the Python environment created during [installation](INSTALL.md). The full suite includes desktop and media tests that need the player dependencies and FFmpeg.
+
 ```powershell
 python -m unittest discover
 ```
+
+For a focused check, run `python -m unittest tests.test_slides` for video matching or `python -m unittest tests.test_explanations` for transcript alignment. See the [repository layout](README.md#repository-layout) for the corresponding application modules.

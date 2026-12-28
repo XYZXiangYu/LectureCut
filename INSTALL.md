@@ -46,6 +46,14 @@ If PowerShell blocks the script, review [setup_player.ps1](setup_player.ps1) fir
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup_player.ps1
 ```
 
+## Updating LectureCut
+
+Close the player. If you use Git, update your checkout on `main`. If you use a ZIP, extract the complete download into a fresh folder. Keep the new `lecturecut` folder next to `player.py`, `edit.py` and `transcribe.py`. The launchers depend on that folder. Run `setup_player.ps1` again, then open **Lecture Cut.cmd**.
+
+Existing projects stay in their current folders. Press **Ctrl+O** and select `project.json` or `timeline.json` to reopen one. Keep any linked PDFs and external transcripts available.
+
+If you used Windows Credential Manager or installed into a fresh folder, press **Ctrl+K**, paste your key and choose **Save key** once. This creates or updates `.env` beside the launchers. You need write access to this folder. Choose **Use for this session** if the installation is shared or read-only. [Key storage and privacy](PRIVACY.md#keeping-your-key-private)
+
 ## Command line only
 
 For the command-line editor, follow steps 1 and 2, then run these commands in place of step 3.
