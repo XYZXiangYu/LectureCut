@@ -38,7 +38,7 @@ If a command is missing, check its PATH entry and open a fresh PowerShell window
 .\setup_player.ps1
 ```
 
-The script creates or reuses `.venv`, installs the Python dependencies, and verifies the libmpv download before extracting it. If you are updating an older installation, run the script again to install PDFium and OpenCV for slide matching. When you see **Ready**, double-click **Lecture Cut.cmd** and [choose a workflow](README.md#choose-a-workflow). Use the same launcher every time.
+The script creates or reuses `.venv`, installs the Python dependencies, and verifies the libmpv download before extracting it. If you are updating an older installation, run the script again to install PDFium and OpenCV for slide matching. When you see **Ready**, double-click **Lecture Cut.cmd** and [start your first project](README.md#get-started). Use the same launcher every time.
 
 If PowerShell blocks the script, review [setup_player.ps1](setup_player.ps1) first. If you trust it, run it with a policy change limited to this process.
 

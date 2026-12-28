@@ -285,6 +285,21 @@ python transcribe.py interview.mp3 --format vtt --diarize
 python transcribe.py --resume "YOUR_INTERACTION_ID" --save-raw podcast.json -o podcast.srt
 ```
 
+## Repository layout
+
+Run `player.py`, `edit.py` or `transcribe.py` from the repository root. These launchers keep existing shortcuts and commands working. The application code lives in [lecturecut](lecturecut/).
+
+| Folder | What belongs here |
+|---|---|
+| [lecturecut/ui](lecturecut/ui/) | Player, study view, panels, dialogs and shared Qt widgets |
+| [lecturecut/slides](lecturecut/slides/) | PDF pages, video frame matching and transcript alignment |
+| [lecturecut/editing](lecturecut/editing/) | Timeline, cuts, preview timing and export |
+| [lecturecut/gemini](lecturecut/gemini/) | Transcription, speech cut suggestions, request limits and API keys |
+| [lecturecut/subtitles](lecturecut/subtitles/) | Word timing, caption grouping and subtitle formats |
+| [tests](tests/) | Automated tests for the application and desktop workflows |
+
+[pipeline.py](lecturecut/pipeline.py) coordinates processing across features. [media.py](lecturecut/media.py) handles shared media operations. [paths.py](lecturecut/paths.py) locates the application root, where local settings such as `.env` stay.
+
 ## Run tests
 
 From the folder containing the launchers, use the Python environment created during [installation](INSTALL.md). The full suite includes desktop and media tests that need the player dependencies and FFmpeg.
@@ -293,4 +308,4 @@ From the folder containing the launchers, use the Python environment created dur
 python -m unittest discover
 ```
 
-For a focused check, run `python -m unittest tests.test_slides` for video matching or `python -m unittest tests.test_explanations` for transcript alignment. See the [repository layout](README.md#repository-layout) for the corresponding application modules.
+For a focused check, run `python -m unittest tests.test_slides` for video matching or `python -m unittest tests.test_explanations` for transcript alignment. See the [repository layout](#repository-layout) for the corresponding application modules.
