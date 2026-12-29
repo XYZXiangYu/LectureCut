@@ -135,7 +135,9 @@ On first launch, Lecture Cut tries `lecture_edit/timeline.json`. If no timeline 
 4. **Tune the threshold.** A lower value removes more speech. The duration and cut list update from the probabilities in the timeline. Manual decisions survive threshold changes. **AI speech cuts** switches this layer off and on without losing those decisions. Timelines with silence cuts alone have no threshold control.
 5. **Save deliberately.** Ctrl+Z and Ctrl+Y undo and redo changes. **Save timeline** or Ctrl+S writes the current timeline. Closing with unsaved edits offers Save, Discard and Cancel. The player checks the original video checksum on open and refuses to overwrite a timeline changed by another program.
 
-**Playback speed.** In **Edited**, the playback multiplier also applies to accelerated pauses. With playback at 2× and silences at 4×, speech plays at 2× and pauses reach about 8×. Very short pauses may play at the speech rate. **Original** uses only the playback multiplier. Export uses only the silence multiplier.
+**Playback speed.** Below the video, choose a preset or select the speed, type a number from 0.25 to 4 and press **Enter**. Both `1.35` and `1,35` work. Choose **1×** to return to normal speed. This setting only affects playback.
+
+In **Edited**, the playback multiplier also applies to accelerated pauses. With playback at 2× and silences at 4×, speech plays at 2× and pauses reach about 8×. Very short pauses may play at the speech rate. **Original** uses only the playback multiplier. Export uses only the silence multiplier.
 
 **Grouped pauses.** In **Everything** and **All decisions**, consecutive silence rows with the same status appear as one block when the search box is empty. For example, a 0.7-second pause and a 1.8-second pause show as 2.5 seconds even if they span a longer passage. The player and exporter still treat each pause separately, preserving speech between them. **Restore** and undo apply to the whole block. To edit a single pause, choose **Silence cuts** or **Restored**, or search for its cut ID.
 

@@ -213,6 +213,35 @@ class SessionTests(unittest.TestCase):
 @unittest.skipUnless(shutil.which("ffmpeg") and importlib.util.find_spec("PySide6")
                      and importlib.util.find_spec("mpv"), "Requires the optional player and FFmpeg")
 class DesktopTests(unittest.TestCase):
+    def test_custom_playback_speed(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QApplication
+        from lecturecut.ui.player_widgets import PlaybackSpeed
+
+        app = QApplication.instance() or QApplication([])
+        speed = PlaybackSpeed()
+        speed.show()
+        self.addCleanup(speed.close)
+        app.processEvents()
+        QTest.mouseClick(speed.lineEdit(), Qt.LeftButton)
+        self.assertEqual(speed.lineEdit().selectedText(), "1×")
+        changes = []
+        speed.speedChanged.connect(lambda: changes.append(speed.value))
+        for text, expected in [("2,25", 2.25), ("", 2.25), ("0", 2.25), ("5", 2.25),
+                               ("abc", 2.25), ("0.25x", .25), ("4", 4)]:
+            speed.setFocus()
+            speed.lineEdit().selectAll()
+            previous = speed.value
+            QTest.keyClick(speed, Qt.Key_Backspace)
+            QTest.keyClicks(speed, text)
+            self.assertEqual(speed.value, previous)
+            QTest.keyClick(speed, Qt.Key_Return)
+            self.assertEqual(speed.value, expected)
+            self.assertEqual(speed.currentText(), f"{expected:g}×")
+        speed.setCurrentIndex(speed.findText("1×"))
+        self.assertEqual(changes, [2.25, .25, 4, 1])
+
     def test_startup_prefers_explicit_path_and_recovers_from_stale_projects(self):
         from PySide6.QtCore import QSettings
         from lecturecut.ui import player
@@ -252,7 +281,7 @@ class DesktopTests(unittest.TestCase):
         data["settings"] = dict(silence_speed=4)
         ui = Mock(clock=PreviewMap(data), original=False, running=True, position=1.,
                   boost_window=None, applied_speed=1., _closed=False, _loading=None)
-        ui.speed.currentText.return_value = "1×"
+        ui.speed.value = 1.
         ui.mpv.time_pos = None
         ui.update_speed = lambda: Player.update_speed(ui)
         with patch("lecturecut.ui.player.time.monotonic", return_value=10.) as now:
@@ -311,9 +340,12 @@ class DesktopTests(unittest.TestCase):
                 ui.seek(1.2)
                 wait_for(lambda: ui.mpv.speed == 2)
                 self.assertAlmostEqual(ui.source_position(), 1.4, delta=.11)
-                ui.speed.setCurrentText("2×")
+                ui.speed.setCurrentIndex(ui.speed.findText("2×"))
                 self.assertEqual(ui.mpv.speed, 4)
-                ui.speed.setCurrentText("1×")
+                ui.speed.setEditText("1.35")
+                ui.speed.lineEdit().editingFinished.emit()
+                self.assertAlmostEqual(ui.mpv.speed, 2.7)
+                ui.speed.setCurrentIndex(ui.speed.findText("1×"))
                 ui.seek(0)
                 wait_for(lambda: ui.mpv.speed == 1)
                 ui.undo.click()

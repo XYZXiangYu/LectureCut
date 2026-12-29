@@ -1,9 +1,9 @@
 """Qt presentation for the cut inspector and the interactive playback ruler."""
 
-from PySide6.QtCore import QAbstractListModel, QModelIndex, QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QAbstractListModel, QModelIndex, QRect, QRectF, QSignalBlocker, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import QCheckBox, QPushButton, QStyledItemDelegate, QStyle, QToolTip, QWidget
+from PySide6.QtWidgets import QCheckBox, QComboBox, QLineEdit, QPushButton, QStyledItemDelegate, QStyle, QToolTip, QWidget
 
 MINT = "#5ee4c5"
 VIOLET = "#bba5ff"
@@ -115,6 +115,56 @@ def move_video_option():
     option.setChecked(True)
     option.setToolTip("Uncheck if another project needs the video at its current path. Audio-only files stay in place.")
     return option
+
+
+class _SpeedInput(QLineEdit):
+    def mousePressEvent(self, event):
+        replace = event.button() == Qt.LeftButton and not self.isModified() and not self.hasSelectedText()
+        super().mousePressEvent(event)
+        if replace:
+            self.selectAll()
+
+
+class PlaybackSpeed(QComboBox):
+    """Keep the last committed speed available while the user edits the text."""
+
+    speedChanged = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.value = 1.0
+        self.setLineEdit(_SpeedInput())
+        self.setInsertPolicy(QComboBox.NoInsert)
+        self.setCompleter(None)
+        self.addItems(["0.5×", "0.75×", "1×", "1.25×", "1.5×", "1.75×", "2×"])
+        self.setCurrentIndex(2)
+        self.setMinimumWidth(94)
+        self.setAccessibleName("Playback speed")
+        self.setToolTip("Choose a speed or type 0.25–4 and press Enter. Export is unchanged.")
+        self.lineEdit().setStyleSheet("border: none; background: transparent; padding: 0;")
+        self.lineEdit().editingFinished.connect(self.commit)
+        self.lineEdit().returnPressed.connect(self.clearFocus)
+        self.currentIndexChanged.connect(self.commit)
+
+    def commit(self):
+        text = self.currentText().strip().lower().removesuffix("×").removesuffix("x")
+        try:
+            speed = float(text.replace(",", "."))
+        except ValueError:
+            speed = None
+        if speed is None or not 0.25 <= speed <= 4:
+            self.setEditText(f"{self.value:g}×")
+            QToolTip.showText(self.mapToGlobal(self.rect().bottomLeft()),
+                              "Enter a speed from 0.25× to 4×.", self)
+            return
+        label = f"{speed:g}×"
+        # A custom value must leave its previous preset selectable.
+        with QSignalBlocker(self):
+            self.setCurrentIndex(self.findText(label))
+            self.setEditText(label)
+        if speed != self.value:
+            self.value = speed
+            self.speedChanged.emit()
 
 
 def button(text, fn, glyph=None, tip=None, style="", color=TEXT):

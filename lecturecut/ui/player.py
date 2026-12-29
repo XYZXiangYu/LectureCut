@@ -28,7 +28,7 @@ from lecturecut.ui.new_video import AdvancedExportSettings, NewVideoDialog, Proj
 from lecturecut.paths import APP_ROOT
 from lecturecut.pipeline import output_options
 from lecturecut.ui.player_widgets import (
-    AMBER, MINT, SOFT, STYLE, VIOLET, RowPainter, Rows, Ruler, button, icon, stamp, time_range,
+    AMBER, MINT, SOFT, STYLE, VIOLET, PlaybackSpeed, RowPainter, Rows, Ruler, button, icon, stamp, time_range,
 )
 from lecturecut.editing.preview import ReviewSession, merge_silence_rows
 from lecturecut.ui.study_view import StudyView
@@ -322,12 +322,8 @@ class Player(QMainWindow):
         self.time_label = label("", "stamp")
         row.addWidget(self.time_label)
         row.addStretch()
-        self.speed = QComboBox()
-        self.speed.addItems(["0.5×", "0.75×", "1×", "1.25×", "1.5×", "1.75×", "2×"])
-        self.speed.setCurrentIndex(2)
-        self.speed.setFocusPolicy(Qt.NoFocus)
-        self.speed.setToolTip("Playback speed")
-        self.speed.currentTextChanged.connect(self.update_speed)
+        self.speed = PlaybackSpeed()
+        self.speed.speedChanged.connect(self.update_speed)
         self.applied_speed = None
         self.boost_window = None
         row.addWidget(self.speed)
@@ -1057,7 +1053,7 @@ class Player(QMainWindow):
         self.change(silence_speed=self.silence_speed.value() if self.silence_mode.currentIndex() else 0)
 
     def update_speed(self):
-        base = float(self.speed.currentText()[:-1])
+        base = self.speed.value
         rate, end = (1, None) if self.original else self.clock.playback_window(self.position)
         if rate > 1:
             # mpv's video clock can stall while queued audio changes speed.
