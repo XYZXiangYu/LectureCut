@@ -239,6 +239,54 @@ class VisualTests(unittest.TestCase):
         self.assertEqual(messages[-1], 100)
         self.assertFalse(self.track.alignment.scanned)
 
+    def test_batch_runs_all_workflows_and_reuses_finished_slide_stages(self):
+        from lecturecut.batch import plan_items, run_batch
+        from lecturecut.pipeline import VideoSettings, _finish_transcript
+        from lecturecut.slides.explanations import ExplanationTrack
+
+        root = self.project.parent
+        video, raw = root / "lecture.mp4", root / "words.json"
+        subprocess.run(["ffmpeg", "-v", "error", "-i", str(self.video), "-f", "lavfi",
+                        "-i", "anullsrc=r=16000:cl=mono", "-shortest", "-c:v", "copy", "-c:a", "aac",
+                        str(video)], check=True)
+        save_json(raw, dict(words=[dict(text="Example.", start=.1, end=.5),
+                                   dict(text="Next.", start=2.2, end=2.6)]))
+        edit = VideoSettings(video, root / "edit", raw=raw, semantic=False, render=True)
+        transcript = replace(edit, folder=root / "text", transcript_only=True, render=False)
+        slides = replace(transcript, folder=root / "match", raw=None)
+        items = (plan_items([video], edit) + plan_items([video], transcript) +
+                 plan_items([video], slides, pdfs=[self.one, self.two]))
+        events = []
+        stopped = False
+
+        def finish(*args):
+            nonlocal stopped
+            project = _finish_transcript(*args)
+            stopped = project.parent == slides.folder
+            return project
+
+        def run():
+            run_batch(items, lambda *_: None, lambda *event: events.append(event), lambda: stopped, api_key="test")
+
+        with patch("lecturecut.editing.edit.speech_intervals", return_value=[[0, 1], [2, 3]]), \
+                patch("lecturecut.pipeline._transcribe", side_effect=lambda *a: shutil.copyfile(raw, a[2])) as upload, \
+                patch("lecturecut.pipeline._finish_transcript", side_effect=finish):
+            run()
+            self.assertEqual(events, [(0, "Done"), (1, "Done"), (2, "Stopped")], items)
+            upload.assert_called_once()
+        self.assertTrue(video.is_file())
+        self.assertTrue((edit.folder / "edited.mp4").is_file())
+        self.assertTrue((transcript.folder / "transcript.txt").is_file())
+        stopped = False
+        with patch("lecturecut.slides.slide_match.scan", side_effect=AssertionError("second scan")), \
+                patch("lecturecut.pipeline._transcribe", side_effect=AssertionError("second upload")):
+            run()
+        self.assertEqual(events[-1], (2, "Done"), items[-1].detail)
+        session = ReviewSession(items[-1].result)
+        track = SlideTrack(session.path, session.data["source"])
+        self.assertEqual([v.page for v in track.alignment.visits], self.expected + [None])
+        self.assertTrue(ExplanationTrack(track, session.data["words"]).alignment.passages)
+
     def test_missing_slide_common_header_and_duplicate_decks(self):
         from lecturecut.slides.slide_match import Index, video_frames
         frame = next(video_frames(self.video, 0, still=.1))

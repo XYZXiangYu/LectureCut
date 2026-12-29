@@ -32,9 +32,24 @@ The last line clears the variable from this shell. Already launched applications
 
 For both **Edit video** and **Transcribe**, selecting `Lecture 01.mp4` suggests `Lecture 01_LectureCut` beside the recording. If that folder exists, the next suggestion is `Lecture 01_LectureCut (2)`. You can choose another empty folder.
 
-**Move the original video into this folder after processing** is checked by default. The player verifies the video and stores its new location relative to the project file. Keep the whole folder together when moving or backing up the project. Deleting the folder may delete your only copy of the recording.
+For a single project, **Move the original video into this folder after processing** is checked by default. The player verifies the video and stores its new location relative to the project file. Keep the whole folder together when moving or backing up the project. Deleting the folder may delete your only copy of the recording.
 
 Uncheck the box if an existing project or another app relies on the current video path. Audio-only files stay in place. Creating an edit from a video transcript keeps the video where you put it. When linking a video to an audio transcript, you can choose whether to move the newly selected video. Opening an existing project never moves its files.
+
+## Batch processing
+
+1. Open **New project → Batch processing**. From the player, **Ctrl+N** opens **New project**.
+2. Choose **Edit video**, **Transcribe** or **Match slides**. Select one or more recordings, choose settings and click **Add to queue**. Repeat to mix tasks or settings. Each row creates a separate project. The original files stay in place.
+3. Use **Move up**, **Move down** or **Remove** to adjust the order. Select a row to see its destination. When you select several recordings together, each gets a new folder beside the recording. Add files individually to choose specific folders or supply saved transcripts and scores.
+4. Review **Gemini receives** for each row. For cloud work, check the key and confirm permission for the entire selection. Click **Start batch**. Projects run one at a time. When the queue stops or finishes, select a completed row and choose **Open project**.
+
+**Edit video** saves an editable timeline and subtitles. Select **Render edited.mp4 now** for a video export too. **Transcribe** saves the full text, subtitles and timed words. **Match slides** scans automatically using the PDFs you selected for that group. Add a separate group for different PDFs. To get a single project with both slides and text, check **Transcribe with Gemini** in the slide setup. This also matches the transcript to the identified slides.
+
+**Stopping and retrying.** A file error leaves other rows free to run. **Stop batch** cancels at the next checkpoint, including during a retry countdown. A submitted request can still count toward usage. Fix the issue and choose **Retry unfinished** to skip completed projects and reuse saved progress. The queue stays in memory until you close it or open a project. Saved projects and partial files remain on disk.
+
+**Busy responses and quota.** LectureCut waits two minutes between attempts for temporary rate limits (429) and busy servers (including 503), or longer if Gemini asks. Each operation gets up to five retries. Polling retries keep the existing interaction ID. If the daily budget runs out, remaining cloud rows are skipped and offline work continues.
+
+All rows use the same active key. Desktop and command-line runs from the same installation share local counters per key and model. Transcription allows up to 30 requests per minute, 95,000 estimated input tokens per minute and 300 requests per Pacific day. Each new model submission reserves quota, including retries. [Google applies limits per project](https://aistudio.google.com/docs/rate-limits#gemini-transcribe-1), so other keys and apps can consume the same quota. Check [AI Studio](https://aistudio.google.com/rate-limit) for your active limits.
 
 ## Match slides to a video
 
@@ -257,7 +272,7 @@ python edit.py render lecture_edit\timeline.json
 
 The scorer defaults to `--rpm-limit 200 --tpm-limit 50000 --rpd-limit 10000`. It holds back 5% of the token budget, so a request can use at most 47,500 estimated tokens. `--batch-size 275` is an upper bound. The scorer includes the repeated rubric, target text and neighboring context in its estimate, splits large batches and accounts for actual usage after each response.
 
-Every attempt, including a retry, reserves quota in `.decision-usage.sqlite3` beside the code. This local file holds counters and timestamps only. Runs from this project share a 62-second window and a daily counter that resets at midnight Pacific. At the daily cap, scoring stops with earlier batches cached. A 429 triggers a cooldown that honors the server's retry time. Other applications using the same Google project can consume quota independently. Set lower budgets here when sharing a project. Check your [Gemini API limits](https://aistudio.google.com/docs/rate-limits#gemini-decision-2) before raising them.
+Every attempt, including a retry, reserves quota in `.decision-usage.sqlite3` beside the code. Transcription uses `.transcribe-usage.sqlite3`. Both store a key fingerprint, counters and timestamps. Runs share a 62-second window and a daily counter that resets at midnight Pacific. At the daily cap, scoring stops with earlier batches cached. See [Batch processing](#batch-processing) for retry behavior. Set lower budgets when sharing a project. Check your [Gemini API limits](https://aistudio.google.com/docs/rate-limits#gemini-decision-2) before raising them.
 
 ## Transcription and standalone subtitles
 

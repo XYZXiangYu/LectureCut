@@ -34,8 +34,9 @@ def note(message):
 
 
 class NewSlidesDialog(QDialog):
-    def __init__(self, parent, video=None):
+    def __init__(self, parent, video=None, *, batch_videos=(), reserved=()):
         super().__init__(parent)
+        self.batch_videos = batch_videos
         self.setWindowTitle("Match slides · Lecture Cut")
         self.setStyleSheet(STYLE + "QDialog {background:#101318;}")
         self.setMinimumWidth(530)
@@ -49,18 +50,28 @@ class NewSlidesDialog(QDialog):
         self.folder = QLineEdit(placeholderText="New or empty project folder")
         self.pdfs = QLineEdit(placeholderText="One or more PDFs")
         self.pdfs.setReadOnly(True)
-        row(layout, self.video, button("Video…", self.choose_video))
+        if batch_videos:
+            from lecturecut.pipeline import suggested_folder
+            self.video.setText(str(batch_videos[0]))
+            self.folder.setText(str(suggested_folder(batch_videos[0], reserved)))
+            label = (batch_videos[0].name if len(batch_videos) == 1
+                     else f"Use the same PDFs for all {len(batch_videos)} videos. Add another group for different decks.")
+            layout.addWidget(note(label))
+        else:
+            row(layout, self.video, button("Video…", self.choose_video))
         row(layout, self.pdfs, button("PDFs…", self.choose_decks))
-        row(layout, self.folder, button("Folder…", self.choose_folder))
+        if len(batch_videos) <= 1:
+            row(layout, self.folder, button("Folder…", self.choose_folder))
         self.move_video = move_video_option()
-        layout.addWidget(self.move_video)
+        if not batch_videos:
+            layout.addWidget(self.move_video)
         self.transcribe = QCheckBox("Transcribe with Gemini and match the transcript to slides")
         layout.addWidget(self.transcribe)
         layout.addWidget(note("Optional. Review audio upload and API usage before starting. "
                               "Leave unchecked to work offline."))
         layout.addWidget(note("All pages are eligible. You can limit the page range for each PDF in Slides."))
-        row(layout, None, button("Cancel", self.reject), button("Create project", self.create,
-                                                              style="primary"))
+        row(layout, None, button("Cancel", self.reject),
+            button("Add to queue" if batch_videos else "Create project", self.create, style="primary"))
         self.video.textChanged.connect(self.suggest)
         if video:
             self.video.setText(str(video))
@@ -94,6 +105,9 @@ class NewSlidesDialog(QDialog):
         try:
             if not self.paths or not self.video.text().strip() or not self.folder.text().strip():
                 raise ValueError("Select a video, at least one PDF and a project folder.")
+            if self.batch_videos:
+                self.accept()
+                return
             self.project = create_project(self.video.text(), self.paths, self.folder.text())
             if self.move_video.isChecked():
                 from lecturecut.pipeline import file_project_video

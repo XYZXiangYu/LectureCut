@@ -24,6 +24,9 @@ class PipelineTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+        quota = patch("lecturecut.gemini.decision_limits.TRANSCRIBE_DB", self.root / "transcription.sqlite3")
+        quota.start()
+        self.addCleanup(quota.stop)
         self.video = self.root / "Talk 1.mp4"
         subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=s=128x72:r=5",
                         "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono", "-t", "62",
@@ -387,6 +390,66 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(load_timeline(path)["words"][1]["text"], "Last.")
         self.assertFalse((self.folder / "transcription.partial.json").exists())
         self.assertTrue(all(key.encode() not in f.read_bytes() for f in self.folder.iterdir()))
+
+    def test_busy_upload_submit_poll_and_failed_background_interaction(self):
+        opts = replace(self.options, transcript_only=True, chunk_minutes=5, move_video=False)
+        busy = RuntimeError("Busy")
+        busy.status_code = 503
+        limited = RuntimeError("Check your plan and billing details. RequestsPerMinutePerProject")
+        limited.status_code = 429
+        limited.response = SimpleNamespace(headers={"Retry-After": "150"})
+        upload = SimpleNamespace(name="audio", state="ACTIVE", uri="mock", mime_type="audio/flac")
+        now = 1000.
+        waits = []
+
+        def wait(seconds, report, *args):
+            nonlocal now
+            waits.append(seconds)
+            now += seconds
+
+        with patch("google.genai.Client") as sdk, patch("lecturecut.pipeline._wait", side_effect=wait), \
+                patch("lecturecut.gemini.decision_limits.time.time", side_effect=lambda: now):
+            api = sdk.return_value
+            api.files.upload.side_effect = [busy, upload, upload]
+            api.interactions.create.side_effect = [limited, SimpleNamespace(id="first"), SimpleNamespace(id="next")]
+            api.interactions.get.side_effect = [
+                busy, SimpleNamespace(status="failed", errors=[{"code": "service_unavailable"}]),
+                SimpleNamespace(status="completed", words=[dict(text="Done.", start=.1, end=1.)]),
+            ]
+            path = process_video(opts, self.report, api_key="fake")
+            self.assertEqual(sdk.call_args.kwargs["http_options"]["retry_options"]["attempts"], 1)
+            self.assertEqual(waits, [120, 150, 120, 120])
+            self.assertEqual([call.args[0] for call in api.interactions.get.call_args_list],
+                             ["first", "first", "next"])
+            self.assertEqual(api.files.delete.call_count, 2)
+            self.assertEqual(load_timeline(path)["words"][0]["text"], "Done.")
+
+    def test_stop_during_poll_backoff_preserves_id_and_resumes_without_upload(self):
+        opts = replace(self.options, transcript_only=True, chunk_minutes=5, move_video=False)
+        def stop(percent, message):
+            if "Gemini busy" in message:
+                self.assertIn("120s", message)
+                raise InterruptedError()
+
+        with patch("google.genai.Client") as sdk:
+            api = sdk.return_value
+            api.files.upload.return_value = SimpleNamespace(name="f", state="ACTIVE", uri="mock", mime_type="audio/flac")
+            api.interactions.create.return_value = SimpleNamespace(id="accepted")
+            api.interactions.get.side_effect = [
+                RuntimeError("503 UNAVAILABLE"),
+                SimpleNamespace(status="completed", words=[dict(text="Done.", start=.1, end=1.)]),
+            ]
+            with self.assertRaises(InterruptedError):
+                process_video(opts, stop, api_key="fake")
+            state = json.loads((self.folder / "transcription.partial.json").read_text())
+            self.assertEqual(state["pending"], "accepted")
+            with patch("lecturecut.pipeline._wait") as wait:
+                path = process_video(opts, self.report, api_key="fake")
+                wait.assert_called_once()
+                self.assertTrue(0 < wait.call_args.args[0] <= 120)
+            api.files.upload.assert_called_once()
+            api.interactions.create.assert_called_once()
+            self.assertEqual(load_timeline(path)["stage"], "transcript")
 
     @unittest.skipUnless(importlib.util.find_spec("PySide6"), "Optional desktop player")
     def test_process_from_dialog(self):

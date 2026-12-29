@@ -14,6 +14,7 @@ By default, LectureCut moves your video into the new project folder. Uncheck **M
 
 ## What else can I do?
 
+- **[Batch processing](GUIDE.md#batch-processing)** queues edits, transcriptions and slide matches for several recordings. Choose **New project → Batch processing**.
 - **[Transcribe](GUIDE.md#transcribe-audio-or-video)** turns a recording into searchable text and subtitles.
 - **[Study slides](GUIDE.md#study-slides)** lets you read what the teacher said next to each slide and add your own notes. Click **Rewatch** to hear a passage again.
 - **[Edit video](GUIDE.md#start-a-new-video-in-lecture-cut)** lets you shorten long pauses, cut unnecessary words and save a shorter copy, with up to 1/3 of the lecture cut.

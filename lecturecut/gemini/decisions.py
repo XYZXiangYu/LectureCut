@@ -7,7 +7,9 @@ import json
 import math
 from pathlib import Path
 
-from lecturecut.gemini.decision_limits import DEFAULT_RPD, DEFAULT_RPM, DEFAULT_TPM, WINDOW, DecisionBudget, retry_after
+from lecturecut.gemini.decision_limits import (
+    DEFAULT_RPD, DEFAULT_RPM, DEFAULT_TPM, DecisionBudget, QuotaExhausted, api_request,
+)
 from lecturecut.gemini.gemini_keys import ENDPOINT, configured_key, safe_error
 from lecturecut.media import save_json, sha256
 from lecturecut.subtitles.subtitle_builder import _SENTENCE_END_RE, extract_words
@@ -131,6 +133,7 @@ def request_batch(context: list[dict], targets: list[dict], estimate: int,
     key = api_key or configured_key()[0]
     if not key:
         raise RuntimeError("Set GEMINI_API_KEY to score uncached sentences.")
+    budget.use_key(key)
     shared = POLICY + "\n".join(f"{line['id']} {line['text']}" for line in context)
     questions = {
         row["id"]: dict(type="choice", instructions=QUESTION.format(**row), criteria=CRITERIA)
@@ -138,26 +141,15 @@ def request_batch(context: list[dict], targets: list[dict], estimate: int,
     }
     options = {"api_version": "v1beta", "base_url": ENDPOINT, "retry_options": {"attempts": 1}}
     with genai.Client(api_key=key, vertexai=False, http_options=options) as client:
-        for attempt in range(3):
-            ticket = budget.reserve(estimate)
-            try:
-                response = client.decisions.create(
-                    model=MODEL, input=shared, questions=questions, timeout=120,
-                )
-                break
-            except Exception as exc:
-                code = getattr(exc, "status_code", None) or getattr(exc, "code", None)
-                delay = max(retry_after(exc), WINDOW * 2**attempt if code == 429 else 5 * 2**attempt)
-                if code == 429:
-                    budget.account(ticket, estimate, delay)
-                daily = code == 429 and any(s in str(exc).lower() for s in ("per day", "perday", "daily"))
-                if code not in (429, 500, 502, 503, 504) or attempt == 2 or daily or delay > 300:
-                    detail = safe_error(exc, key)[:500]
-                    raise RuntimeError(f"{MODEL} request failed ({code or type(exc).__name__}): {detail}") from None
-                print(f"Gemini returned {code}. Waiting at least {delay:.1f}s before retry.", flush=True)
-                (budget.wait if code == 429 else budget.retry_wait)(delay)
+        try:
+            response = api_request(lambda: client.decisions.create(
+                model=MODEL, input=shared, questions=questions, timeout=120,
+            ), budget, estimate=estimate)
+        except (InterruptedError, QuotaExhausted):
+            raise
+        except Exception as exc:
+            raise RuntimeError(f"{MODEL} request failed: {safe_error(exc, key)[:500]}") from None
     usage = response.usage.model_dump(exclude_none=True) if response.usage else {}
-    budget.account(ticket, usage.get("total_input_tokens") or estimate)
     if not response.answers or set(response.answers) != set(questions):
         raise ValueError("Gemini did not return exactly one answer per question.")
     answers = {k: validated_answer(v.model_dump()) for k, v in response.answers.items()}

@@ -71,11 +71,11 @@ class VideoSettings:
             raise RuntimeError("Install FFmpeg and ffprobe and add them to PATH.")
 
 
-def suggested_folder(video: Path) -> Path:
+def suggested_folder(video: Path, reserved=()) -> Path:
     base = video.parent / f"{video.stem}_LectureCut"
     folder = base
     n = 2
-    while folder.exists():
+    while folder.exists() or folder in reserved:
         folder = base.with_name(f"{base.name} ({n})")
         n += 1
     return folder
@@ -152,13 +152,12 @@ def _overlap(local, remote, label, finishing):
 
 def _transcribe(settings, info, raw, report, api_key):
     """Extract aligned audio only. A partial checkpoint never passes as a final transcript."""
-    from lecturecut.gemini.transcribe import (ESTIMATED_TOKENS_PER_SECOND, TokenRateLimiter, fetch_interaction,
-                            get_media_duration, transcribe_audio)
+    from lecturecut.gemini.decision_limits import MAX_ATTEMPTS, TranscriptionBudget, retry_busy
+    from lecturecut.gemini.transcribe import FailedInteraction, fetch_interaction, get_media_duration, transcribe_audio
 
     checkpoint = settings.folder / "transcription.partial.json"
     state = json.loads(checkpoint.read_text(encoding="utf-8")) if checkpoint.exists() else {"chunks": []}
     duration = info["frames"] / float(Fraction(info["fps"]))
-    limiter = TokenRateLimiter(95_000)
     with tempfile.TemporaryDirectory(dir=settings.folder) as temp:
         report(0, "Extracting audio")
         # The FLAC segment muxer can put the entire recording's duration in the last
@@ -194,20 +193,30 @@ def _transcribe(settings, info, raw, report, api_key):
                     save_json(checkpoint, state)
                 update(value.replace("_", " ").capitalize())
 
-            if state.get("pending"):
-                update("Resuming transcription")
-                response = fetch_interaction(state["pending"], on_status=status, api_key=api_key)
-            else:
-                update("Preparing upload")
-                upload = part.with_suffix(".flac")
-                run_ffmpeg(["-i", str(part), "-c:a", "flac", str(upload)])
-                limiter.wait_for_budget(math.ceil(length * ESTIMATED_TOKENS_PER_SECOND),
-                                        wait=lambda seconds: _wait(seconds, update))
-                update("Transcribing with Gemini")
-                response = transcribe_audio(upload, fallback_model=None, diarize=settings.diarize, api_key=api_key,
-                                            language_codes=[settings.language] if settings.language else None,
-                                            on_status=status, wait=lambda s: _wait(s, update),
-                                            retry_wait=lambda s: _wait(s, update, "Gemini busy · Retrying"))
+            budget = TranscriptionBudget(api_key=api_key, wait=lambda s: _wait(s, update),
+                                         retry_wait=lambda s: _wait(s, update, "Gemini busy · Retrying"))
+            upload = part.with_suffix(".flac")
+            for attempt in range(1, MAX_ATTEMPTS + 1):
+                try:
+                    if state.get("pending"):
+                        update("Resuming transcription")
+                        response = fetch_interaction(state["pending"], on_status=status, api_key=api_key, budget=budget)
+                    else:
+                        if not upload.exists():
+                            update("Preparing upload")
+                            run_ffmpeg(["-i", str(part), "-c:a", "flac", str(upload)])
+                        update("Transcribing with Gemini")
+                        response = transcribe_audio(
+                            upload, fallback_model=None, diarize=settings.diarize, api_key=api_key,
+                            language_codes=[settings.language] if settings.language else None,
+                            on_status=status, budget=budget, duration=length,
+                        )
+                    break
+                except FailedInteraction as exc:
+                    # Only an explicitly failed background interaction can be
+                    # replaced. A polling error leaves its ID in the checkpoint.
+                    if not retry_busy(exc, budget, attempt):
+                        raise
             state["chunks"].append(dict(index=i, offset_seconds=offset, response=response))
             state.pop("pending", None)
             save_json(checkpoint, state)

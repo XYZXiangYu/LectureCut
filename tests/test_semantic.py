@@ -9,7 +9,9 @@ from unittest.mock import Mock, patch
 
 from lecturecut.gemini import decisions
 from lecturecut.editing import edit
-from lecturecut.gemini.decision_limits import DecisionBudget, WINDOW, retry_after
+from lecturecut.gemini.decision_limits import (
+    DecisionBudget, MAX_ATTEMPTS, QuotaExhausted, TranscriptionBudget, WINDOW, api_request, retry_after,
+)
 from lecturecut.media import save_json, sha256
 from lecturecut.editing.semantic import apply_scores, retained_words
 
@@ -149,6 +151,49 @@ class RateTests(unittest.TestCase):
         DecisionBudget(10000, 1, self.db).reserve(5)
         self.assertEqual(self.sleeps, [WINDOW, 90])
 
+    def test_recordings_share_the_same_key_budget_but_do_not_store_the_key(self):
+        key = "test-key-not-a-real-credential"
+        def budget(key):
+            return TranscriptionBudget(1000, 3, self.db, rpd=2, api_key=key)
+
+        budget(key).reserve(900)
+        self.now += 10
+        budget("other").reserve(900)
+        self.assertFalse(self.sleeps)
+        budget(key).reserve(101)
+        self.assertEqual(self.sleeps, [WINDOW - 10])
+        with self.assertRaises(QuotaExhausted):
+            budget(key).before_upload()
+        budget("other").reserve(100)
+        self.assertNotIn(key.encode(), self.db.read_bytes())
+
+    def test_busy_retries_charge_each_attempt_and_keep_cooldown_after_failure(self):
+        busy = RuntimeError("Service unavailable")
+        busy.code = 503
+        budget = TranscriptionBudget(path=self.db, api_key="one", rpd=MAX_ATTEMPTS)
+        send = Mock(side_effect=busy)
+        with self.assertRaisesRegex(RuntimeError, "unavailable"):
+            api_request(send, budget, estimate=100)
+        self.assertEqual(send.call_count, MAX_ATTEMPTS)
+        self.assertEqual(self.sleeps, [120] * (MAX_ATTEMPTS - 1))
+        with self.assertRaises(QuotaExhausted):
+            budget.reserve(1)
+        TranscriptionBudget(path=self.db, api_key="two").reserve(1)
+        self.assertEqual(len(self.sleeps), MAX_ATTEMPTS - 1)
+        TranscriptionBudget(path=self.db, api_key="one").reserve(1)
+        self.assertEqual(self.sleeps, [120] * MAX_ATTEMPTS)
+
+    def test_daily_and_permanent_failures_never_spin(self):
+        for code, message, kind in [(429, "RequestsPerDayPerProject", QuotaExhausted),
+                                    (403, "invalid key 503", RuntimeError)]:
+            error = RuntimeError(message)
+            error.status_code = code
+            send = Mock(side_effect=error)
+            with self.assertRaises(kind):
+                api_request(send, DecisionBudget(path=self.db), estimate=1)
+            send.assert_called_once()
+        self.assertFalse(self.sleeps)
+
     def test_daily_limit_resets_at_pacific_midnight(self):
         # 1970-01-01 07:59 UTC is still December 31 in California.
         self.now = 8 * 3600 - 60
@@ -172,8 +217,8 @@ class RateTests(unittest.TestCase):
         error = RuntimeError("limited")
         error.status_code = 429
         error.response = SimpleNamespace(headers={"Retry-After": "89"})
-        error.body = {"error": {"details": [{"retryDelay": "93s"}]}}
-        self.assertEqual(retry_after(error), 93)
+        error.body = {"error": {"details": [{"retryDelay": "193s"}]}}
+        self.assertEqual(retry_after(error), 193)
         response = SimpleNamespace(answers={"s1": Mock(model_dump=lambda: answer())}, usage=None)
         limiter = DecisionBudget(10000, 20, self.db)
         line = {"id": "s1", "text": "Hello."}
@@ -183,7 +228,7 @@ class RateTests(unittest.TestCase):
             with patch.object(limiter, "reserve", wraps=limiter.reserve) as reserve:
                 decisions.request_batch([line], [line], 1000, limiter)
                 self.assertEqual(reserve.call_count, 2)
-            self.assertEqual(self.sleeps, [93])
+            self.assertEqual(self.sleeps, [193])
             self.assertEqual(client.decisions.create.call_args.kwargs["model"], "gemini-decision-2")
 
 

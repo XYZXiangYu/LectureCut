@@ -188,6 +188,8 @@ class ProjectDialog(QDialog):
             cards.addWidget(card)
         bottom = QHBoxLayout()
         bottom.addWidget(button("Open existing project", self.open_existing, "open"))
+        bottom.addWidget(button("Batch processing", self.batch, "copy",
+                                "Queue multiple edits, transcriptions and slide matches"))
         bottom.addStretch()
         bottom.addWidget(button("Cancel", self.reject))
         outer.addLayout(bottom)
@@ -214,10 +216,20 @@ class ProjectDialog(QDialog):
             self.timeline = Path(path)
             self.accept()
 
+    def batch(self):
+        from lecturecut.ui.batch_dialog import BatchDialog
+        dialog = BatchDialog(self, self.video)
+        if dialog.exec():
+            self.timeline = dialog.timeline
+            self.accept()
+        dialog.deleteLater()
+
 
 class NewVideoDialog(QDialog):
-    def __init__(self, parent=None, video=None, *, transcript_only=False, upgrade=None, slide_session=None):
+    def __init__(self, parent=None, video=None, *, transcript_only=False, upgrade=None, slide_session=None,
+                 batch_videos=(), reserved=()):
         super().__init__(parent)
+        self.batch_videos = batch_videos
         self.slide_session = slide_session
         self.transcript_only = transcript_only
         self.upgrade = upgrade
@@ -390,6 +402,22 @@ class NewVideoDialog(QDialog):
             self.folder_picker.setEnabled(False)
             self.start.setText("Add transcript")
             files.addRow(hint("Keeps your video and slide corrections. Matched slides will be linked to the transcript automatically."))
+        if batch_videos:
+            self.set_video(batch_videos[0])
+            self.folder.setText(str(suggested_folder(batch_videos[0], reserved)))
+            self.video_picker.setEnabled(False)
+            self.move_video.setChecked(False)
+            files.setRowVisible(self.move_video, False)
+            self.key_btn.hide()
+            self.start.setText("Add to queue")
+            if len(batch_videos) > 1:
+                files.setRowVisible(self.video_picker, False)
+                files.setRowVisible(self.folder_picker, False)
+                files.addRow(hint(f"Apply these settings to {len(batch_videos)} recordings. Each gets a new "
+                                  "project beside the original. For saved transcripts or scores, add one file at a time."))
+                self.transcript.setCurrentIndex(0)
+                for field in (self.transcript, self.semantic):
+                    field.model().item(1).setEnabled(False)
         self.resize(655, self.sizeHint().height())
 
     def page(self, name):
@@ -415,7 +443,7 @@ class NewVideoDialog(QDialog):
             sent.append("extracted audio")
         if scoring == 0:
             sent.append("transcript text")
-        self.confirm_cloud.setVisible(bool(sent))
+        self.confirm_cloud.setVisible(bool(sent) and not self.batch_videos)
         if sent:
             try:
                 source = desktop_keys.current()[1]
@@ -495,6 +523,10 @@ class NewVideoDialog(QDialog):
             settings.validate()
         except (OSError, ValueError, RuntimeError) as exc:
             QMessageBox.warning(self, "Check processing settings", str(exc))
+            return
+        if self.batch_videos:
+            self.queued_settings = settings
+            self.accept()
             return
         key = None
         if not settings.raw or (settings.semantic and not settings.scores):
