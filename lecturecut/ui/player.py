@@ -70,7 +70,9 @@ class ExportDialog(QDialog):
         row.addWidget(self.destination, 1)
         row.addWidget(button("Browse", self.browse, "open"))
         layout.addLayout(row)
-        self.advanced = AdvancedExportSettings(options["preset"], options["crf"])
+        self.advanced = AdvancedExportSettings(options["preset"], options["crf"],
+                                               embed_subtitles=options["embed_subtitles"],
+                                               burn_subtitles=options["burn_subtitles"])
         layout.addWidget(self.advanced)
         footer = QHBoxLayout()
         footer.addStretch()

@@ -409,6 +409,52 @@ class ExplanationPlayerTests(unittest.TestCase):
         self.assertEqual(self.slides.path.read_bytes(), before)
         self.assertEqual(len(ReviewSession(self.project).data["words"]), len(self.words))
 
+    def batch_slide_item(self):
+        from lecturecut.batch import plan_items
+        from lecturecut.editing.preview import ReviewSession
+        from lecturecut.pipeline import VideoSettings
+
+        video = ReviewSession(self.project).source
+        pdfs = [self.project.parent / deck.path for deck in self.slides.alignment.decks]
+        settings = VideoSettings(video, video.parent / "batch", transcript_only=True, semantic=False)
+        return plan_items([video], settings, pdfs=pdfs)[0]
+
+    def test_batch_slide_scan_overlaps_and_survives_transcription_failure(self):
+        from threading import Barrier
+
+        item = self.batch_slide_item()
+        both_started = Barrier(2, timeout=5)
+
+        def scan(*args):
+            both_started.wait()
+            return self.slides.alignment
+
+        def fail(*args):
+            both_started.wait()
+            raise RuntimeError("Transcription interrupted")
+
+        with patch("lecturecut.slides.slide_match.scan", side_effect=scan), \
+                patch("lecturecut.pipeline._transcribe", side_effect=fail), \
+                self.assertRaisesRegex(RuntimeError, "Transcription interrupted"):
+            item.process(lambda *_: None, "test")
+        with patch("lecturecut.slides.slide_match.scan", side_effect=AssertionError("duplicate scan")), \
+                patch("lecturecut.pipeline._transcribe", side_effect=lambda *a: shutil.copyfile(self.raw, a[2])):
+            path = item.process(lambda *_: None, "test")
+        self.assertTrue(path.with_name("explanations.json").is_file())
+
+    def test_batch_retries_failed_scan_without_new_upload_or_key(self):
+        item = self.batch_slide_item()
+        with patch("lecturecut.slides.slide_match.scan", side_effect=ValueError("PDF unavailable")), \
+                patch("lecturecut.pipeline._transcribe", side_effect=lambda *a: shutil.copyfile(self.raw, a[2])) as upload, \
+                self.assertRaisesRegex(RuntimeError, "PDF unavailable"):
+            item.process(lambda *_: None, "test")
+        upload.assert_called_once()
+        self.assertFalse(item.cloud_inputs)
+        with patch("lecturecut.slides.slide_match.scan", return_value=self.slides.alignment), \
+                patch("lecturecut.pipeline._transcribe", side_effect=AssertionError("duplicate upload")):
+            path = item.process(lambda *_: None, None)
+        self.assertTrue(path.with_name("explanations.json").is_file())
+
     def check_transcribe_slides(self, scanned):
         from PySide6.QtWidgets import QMessageBox
         from lecturecut.ui.new_video import NewVideoDialog

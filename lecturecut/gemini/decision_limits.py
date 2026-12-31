@@ -30,6 +30,14 @@ class QuotaExhausted(RuntimeError):
     """Further submissions need a quota reset or account change."""
 
 
+class BusyExhausted(RuntimeError):
+    """The service stayed busy through all attempts for this operation."""
+
+
+class FailedInteraction(RuntimeError):
+    """The service explicitly finished a background task without a result."""
+
+
 class RequestBudget:
     """Reserve each model attempt atomically. Never store a credential or lecture content."""
 
@@ -172,10 +180,15 @@ def busy_code(exc):
             or getattr(getattr(exc, "response", None), "status_code", None))
     if str(code).isdigit():
         return int(code)
+    if str(code).lower() in ("internal", "api_error"):
+        return 500
+    if str(code).lower() == "deadline_exceeded":
+        return 504
     text = f"{code} {exc}".lower()
     if match := re.search(r"\b(429|500|502|503|504)\b", text):
         return int(match[1])
-    if any(tag in text for tag in ("resource_exhausted", "too_many_requests", "too many requests", "rate_limit_exceeded")):
+    if any(tag in text for tag in ("resource_exhausted", "too_many_requests", "too many requests",
+                                   "rate_limit_exceeded", "quota_exceeded")):
         return 429
     if any(tag in text for tag in ("unavailable", "high demand", "overloaded", "server busy")):
         return 503
@@ -188,22 +201,23 @@ def retry_busy(exc, budget, attempt, attempts=MAX_ATTEMPTS):
     if code not in (429, 500, 502, 503, 504):
         return False
     if code == 429:
-        detail = f"{exc} {getattr(exc, 'body', '')} {getattr(exc, 'details', '')}".lower()
+        detail = f"{exc} {getattr(exc, 'code', '')} {getattr(exc, 'body', '')} {getattr(exc, 'details', '')}".lower()
         # Google's minute-limit errors can also contain a generic billing help link.
-        if any(tag in detail for tag in ("per day", "perday", "per_day", "daily", "spend cap",
+        if any(tag in detail for tag in ("per day", "perday", "per_day", "daily", "spend cap", "quota_exceeded",
                                         "billing disabled", "insufficient funds", "limit: 0")) or re.search(r"\brpd\b", detail):
             raise QuotaExhausted(f"{budget.label} quota exhausted. Check the daily limit or billing before retrying.") from None
     delay = max(RETRY_SECONDS, retry_after(exc))
     budget.cooldown(delay)
     if attempt >= attempts:
-        return False
+        reason = "rate limited" if code == 429 else "unavailable"
+        raise BusyExhausted(f"Gemini is still {reason} after {attempts} attempts ({code}).") from exc
     print(f"Gemini returned {code} (attempt {attempt}/{attempts}). Retrying in {delay:g}s.", flush=True)
     (budget.wait if code == 429 else budget.retry_wait)(delay)
     return True
 
 
-def api_request(send, budget, *, estimate=None, attempts=MAX_ATTEMPTS):
-    """Only generation consumes model quota. Never resubmit a job to retry a poll."""
+def api_request(send, budget, *, estimate=None, attempts=MAX_ATTEMPTS, complete=None):
+    """Count submission errors and explicitly failed jobs against the same limit."""
     for attempt in range(1, attempts + 1):
         if estimate is not None:
             ticket = budget.reserve(estimate)
@@ -219,4 +233,11 @@ def api_request(send, budget, *, estimate=None, attempts=MAX_ATTEMPTS):
                 used = getattr(getattr(response, "usage", None), "total_input_tokens", None)
                 if isinstance(used, int) and used > 0:
                     budget.account(ticket, used)
-            return response
+            if complete is None:
+                return response
+            try:
+                return complete(response)
+            except FailedInteraction as exc:
+                # A polling error or cancellation must leave the accepted job alone.
+                if not retry_busy(exc, budget, attempt, attempts):
+                    raise

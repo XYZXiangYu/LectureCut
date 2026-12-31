@@ -10,12 +10,13 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
 from google import genai
 from lecturecut.gemini.decision_limits import (
-    MAX_ATTEMPTS, TRANSCRIBE_TPM, QuotaExhausted, TranscriptionBudget, api_request,
+    MAX_ATTEMPTS, TRANSCRIBE_TPM, FailedInteraction, QuotaExhausted, TranscriptionBudget, api_request,
 )
 from lecturecut.gemini.gemini_keys import ENDPOINT, configured_key, media_environment, safe_error
 from lecturecut.media import NO_WINDOW, probe, run_ffmpeg
@@ -31,10 +32,11 @@ from lecturecut.subtitles.subtitle_builder import (
 
 
 ESTIMATED_TOKENS_PER_SECOND = 30.0  # ~25-30 audio tokens/sec
+FAILED_STATUSES = {"failed", "cancelled", "incomplete", "budget_exceeded"}
 
 
-class FailedInteraction(RuntimeError):
-    """The service explicitly finished a background task without a transcript."""
+class PendingInteraction(RuntimeError):
+    """An accepted job could still be running. Do not send it to a fallback model."""
 
 
 def _client(api_key):
@@ -69,12 +71,16 @@ def _poll_interaction(client: genai.Client, interaction_id: str, poll_interval: 
             on_status(interaction_id, status)
         if status == "completed":
             return interaction
-        if status in {"failed", "cancelled"}:
+        if status in FAILED_STATUSES:
             details = _to_plain(interaction)
             error = details.get("error") or (details.get("errors") or [{}])[0]
             failure = FailedInteraction(f"Transcription {status}. {json.dumps(error, ensure_ascii=False)}")
             failure.body = error
+            if isinstance(error, dict):
+                failure.code = error.get("code")
             raise failure
+        if status not in {"queued", "in_progress", "pending", "processing", "running"}:
+            raise PendingInteraction(f"Transcription returned an unexpected status ({status}).")
         time.sleep(poll_interval)
 
 
@@ -110,15 +116,19 @@ def _run_model_interaction(
     mode_label = "background" if background else "sync"
     print(f"Starting {model} ({mode_label}, verbatim + word timestamps)...", flush=True)
 
-    interaction = api_request(lambda: client.interactions.create(**request_kwargs), budget,
-                              estimate=estimate, attempts=max_attempts)
-
-    if background:
+    def complete(interaction):
         print(f"Interaction ID: {interaction.id} (use --resume {interaction.id} if interrupted)", flush=True)
-        if on_status:
-            on_status(interaction.id, "submitted")
-        interaction = _poll_interaction(client, interaction.id, budget=budget, on_status=on_status)
+        try:
+            if on_status:
+                on_status(interaction.id, "submitted")
+            return _poll_interaction(client, interaction.id, budget=budget, on_status=on_status)
+        except (FailedInteraction, InterruptedError, QuotaExhausted, PendingInteraction):
+            raise
+        except Exception as exc:
+            raise PendingInteraction(f"Could not retrieve the submitted transcription. {exc}") from exc
 
+    interaction = api_request(lambda: client.interactions.create(**request_kwargs), budget,
+                              estimate=estimate, attempts=max_attempts, complete=complete if background else None)
     return _to_plain(interaction)
 
 
@@ -138,6 +148,7 @@ def transcribe_audio(
     budget=None,
     duration: float | None = None,
     tpm_limit: int = TRANSCRIBE_TPM,
+    max_attempts: int = MAX_ATTEMPTS,
 ) -> dict[str, Any]:
     """Upload audio to Gemini Files API and transcribe with word-level timestamps."""
     api_key = api_key or configured_key()[0]
@@ -152,13 +163,10 @@ def transcribe_audio(
     if estimate > budget.tpm:
         raise ValueError("This audio exceeds the configured token budget. Use shorter chunks.")
     budget.before_upload()
-    client = _client(api_key)
-
     size_mb = audio_path.stat().st_size / (1024 * 1024)
     print(f"Uploading {audio_path.name} ({size_mb:.1f} MB)...", flush=True)
     # Windows commonly maps .flac to audio/x-flac. Use Gemini's canonical MIME type.
     config = {"mime_type": "audio/flac"} if audio_path.suffix.lower() == ".flac" else None
-    audio_file = api_request(lambda: client.files.upload(file=str(audio_path), config=config), budget)
 
     mode_config: dict[str, Any] = {
         "type": "verbatim",
@@ -175,41 +183,36 @@ def transcribe_audio(
     if fallback_model and fallback_model != model:
         models_to_try.append(fallback_model)
 
-    try:
-        audio_file = _wait_for_file_active(client, audio_file, budget)
-        last_exc: Exception | None = None
-        for idx, candidate_model in enumerate(models_to_try):
-            has_fallback = idx < len(models_to_try) - 1
-            try:
-                return _run_model_interaction(
-                    client,
-                    model=candidate_model,
-                    audio_file=audio_file,
-                    transcription_config=transcription_config,
-                    background=background,
-                    max_attempts=2 if has_fallback else MAX_ATTEMPTS,
-                    on_status=on_status, budget=budget, estimate=estimate,
-                )
-            except (InterruptedError, QuotaExhausted):
-                raise
-            except Exception as exc:
-                last_exc = exc
-                if has_fallback:
-                    next_model = models_to_try[idx + 1]
-                    print(
-                        f"  {candidate_model} failed ({safe_error(exc, api_key)}). Falling back to {next_model}...",
-                        flush=True,
+    # Keep one active file for the entire retry loop, including background failures.
+    with closing(_client(api_key)) as client:
+        audio_file = api_request(lambda: client.files.upload(file=str(audio_path), config=config), budget)
+        try:
+            audio_file = _wait_for_file_active(client, audio_file, budget)
+            for idx, candidate_model in enumerate(models_to_try):
+                has_fallback = idx < len(models_to_try) - 1
+                try:
+                    return _run_model_interaction(
+                        client,
+                        model=candidate_model,
+                        audio_file=audio_file,
+                        transcription_config=transcription_config,
+                        background=background,
+                        max_attempts=2 if has_fallback else max_attempts,
+                        on_status=on_status, budget=budget, estimate=estimate,
                     )
-                else:
+                except (InterruptedError, QuotaExhausted, PendingInteraction):
                     raise
-        assert last_exc is not None
-        raise last_exc
-    finally:
-        if not keep_remote:
-            try:
-                client.files.delete(name=audio_file.name)
-            except Exception:
-                pass
+                except Exception as exc:
+                    if not has_fallback:
+                        raise
+                    print(f"  {candidate_model} failed ({safe_error(exc, api_key)}). "
+                          f"Falling back to {models_to_try[idx + 1]}...", flush=True)
+        finally:
+            if not keep_remote:
+                try:
+                    client.files.delete(name=audio_file.name)
+                except Exception:
+                    pass
 
 
 def get_media_duration(media_path: Path) -> float | None:
@@ -397,12 +400,12 @@ def fetch_interaction(interaction_id: str, *, on_status=None, api_key=None, budg
     api_key = api_key or configured_key()[0]
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY is not set.")
-    client = _client(api_key)
     budget = budget or TranscriptionBudget(api_key=api_key)
     budget.before_resume()
     print(f"Resuming interaction {interaction_id}...", flush=True)
-    interaction = _poll_interaction(client, interaction_id, budget=budget, on_status=on_status)
-    return _to_plain(interaction)
+    with closing(_client(api_key)) as client:
+        interaction = _poll_interaction(client, interaction_id, budget=budget, on_status=on_status)
+        return _to_plain(interaction)
 
 
 def build_parser() -> argparse.ArgumentParser:

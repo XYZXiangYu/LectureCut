@@ -19,6 +19,7 @@ class BatchItem:
     result: Path | None = field(default=None, init=False)
     detail: str = field(default="", init=False)
     _slide_digest: str = field(default="", init=False)
+    _transcript_saved: bool = field(default=False, init=False)
 
     @property
     def action(self):
@@ -29,7 +30,7 @@ class BatchItem:
     @property
     def cloud_inputs(self):
         s = self.settings
-        if self.pdfs and not s.transcript_only:
+        if self.pdfs and (not s.transcript_only or self._transcript_saved):
             return ()
         inputs = []
         if not s.raw:
@@ -58,26 +59,33 @@ class BatchItem:
         elif self._slide_digest != sha256(path):
             raise ValueError("The slide project changed. Open it to continue.")
         data = load_timeline(path)
-        slides = SlideTrack(path, data["source"])
-        if not slides.alignment.scanned:
-            end = 45 if s.transcript_only else 99
-            result = scan(s.video, data["source"]["video_stream"], slides,
-                          lambda p, msg: report(p * end // 100, msg))
-            slides.change(result)
 
-        # A retry after a scan or a paid transcription only runs missing stages.
+        # The shared pipeline scans unassigned slides while transcribing.
         if s.transcript_only and data["stage"] == "slides":
             def transcription_progress(percent, message):
                 # The final callback follows the atomic project replacement.
                 # Record its new digest before accepting a stop at this boundary.
                 if percent < 100:
-                    report(45 + percent * 45 // 100, message)
+                    report(percent * 90 // 100, message)
 
+            warnings = []
             process_video(replace(s, slide_project_digest=self._slide_digest),
-                          transcription_progress, api_key=api_key)
+                          transcription_progress, api_key=api_key, warning=warnings.append)
             self._slide_digest = sha256(path)
+            self._transcript_saved = True
             data = load_timeline(path)
+            if warnings:
+                raise RuntimeError("Transcript saved. Retry to repeat only slide matching.\n" + "\n".join(warnings))
             report(90, "Transcript saved")
+
+        # Read the saved alignment after the worker finishes. A retry of a failed
+        # scan or transcript match is now entirely local.
+        slides = SlideTrack(path, data["source"])
+        if not slides.alignment.scanned:
+            end = 90 if s.transcript_only else 99
+            result = scan(s.video, data["source"]["video_stream"], slides,
+                          lambda p, msg: report(p * end // 100, msg))
+            slides.change(result)
         if not any(v.page for v in slides.alignment.visits):
             self.detail = "No slides identified. Open the project to adjust the area or mark slides."
         elif s.transcript_only:

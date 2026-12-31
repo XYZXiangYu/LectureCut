@@ -14,6 +14,7 @@ from lecturecut.subtitles.subtitle_builder import WordTiming, cues_to_srt, cues_
 from lecturecut.editing.timeline import Keep, timeline_segments, remap_words
 
 RATE = 48000
+STAGED_SRT = "edited.srt"
 
 
 def selection(keeps: list[Keep]) -> str:
@@ -78,7 +79,8 @@ def joined_audio(pcm: Path, channels: int, fps: Fraction, keeps: list[Keep]):
 
 
 def render_video(source: Path, info: dict, keeps: list[Keep], target: Path,
-                 *, preset: str = "veryfast", crf: int = 19, progress=None, prepared_pcm=None) -> None:
+                 *, preset: str = "veryfast", crf: int = 19, progress=None, prepared_pcm=None,
+                 embed_subtitles: bool = False, burn_subtitles: bool = False) -> None:
     """Render to a caller-owned staging directory. Never overwrite the source."""
     fps = Fraction(info["fps"])
     frames = info["frames"]
@@ -97,18 +99,29 @@ def render_video(source: Path, info: dict, keeps: list[Keep], target: Path,
     # Normalize VFR to the project frame grid and keep the original A/V offset.
     # Reading the graph from disk also avoids the Windows command line limit.
     graph = target.parent / "video.ffgraph"
-    graph.write_text(
+    filters = (
         f"[0:{info['video_stream']}]fps={fps}:start_time=0,"
         f"tpad=stop_mode=clone:stop={frames},trim=end_frame={keeps[-1].end},"
-        f"select='{selection(keeps)}',setpts=N,pad=ceil(iw/2)*2:ceil(ih/2)*2[v]",
-        encoding="ascii",
+        f"select='{selection(keeps)}',setpts=N,pad=ceil(iw/2)*2:ceil(ih/2)*2"
     )
-    args = [
-        "-i", str(source), "-f", "f32le", "-ar", str(RATE), "-ac", str(channels),
-        "-i", "pipe:0", "-/filter_complex", str(graph), "-map", "[v]", "-map", "1:a:0",
+    if burn_subtitles:
+        # Draw on the edited clock, after removing frames and retiming pauses.
+        # Only the child process changes directory, keeping paths out of the filter syntax.
+        filters += (f",subtitles=filename={STAGED_SRT}:force_style="
+                    "'FontName=Arial,FontSize=17,Outline=1.25,Shadow=0,MarginV=12,Alignment=2'")
+    graph.write_text(filters + "[v]", encoding="ascii")
+    args = ["-i", str(source.resolve()), "-f", "f32le", "-ar", str(RATE), "-ac", str(channels), "-i", "pipe:0"]
+    if embed_subtitles:
+        # Use the staged, retimed SRT. The source may have its own unedited tracks.
+        args += ["-f", "srt", "-i", STAGED_SRT]
+    args += ["-/filter_complex", graph.name, "-map", "[v]", "-map", "1:a:0"]
+    if embed_subtitles:
+        args += ["-map", "2:s:0", "-c:s", "mov_text", "-disposition:s:0", "0" if burn_subtitles else "default",
+                 "-metadata:s:s:0", "handler_name=LectureCut subtitles"]
+    args += [
         "-map_chapters", "-1", "-c:v", "libx264", "-pix_fmt", "yuv420p",
         "-preset", preset, "-crf", str(crf), "-fps_mode", "cfr",
-        "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", str(target),
+        "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", target.name,
     ]
     total = sum(k.length for k in keeps)
     last_percent = 0
@@ -129,10 +142,17 @@ def render_video(source: Path, info: dict, keeps: list[Keep], target: Path,
     # A broken pipe leaves the generator suspended inside its PCM file context.
     # Close it explicitly before Windows removes the staging directory.
     with closing(joined_audio(pcm, channels, fps, keeps)) as blocks:
-        run_ffmpeg(args, blocks=blocks, metric="frame", on_update=encoded)
+        try:
+            run_ffmpeg(args, blocks=blocks, metric="frame", on_update=encoded, cwd=target.parent)
+        except RuntimeError as exc:
+            if burn_subtitles and "No such filter" in str(exc) and "subtitles" in str(exc):
+                raise RuntimeError("Burning subtitles requires FFmpeg with the subtitles filter (libass).") from exc
+            raise
     if progress:
         progress(98, "Checking video and audio timing")
     streams = probe(target)["streams"]
+    if embed_subtitles and not any(s.get("codec_name") == "mov_text" for s in streams):
+        raise RuntimeError("The exported MP4 is missing its subtitle track.")
     video = next(s for s in streams if s["codec_type"] == "video")
     audio = next(s for s in streams if s["codec_type"] == "audio")
     expected = float(total / fps)
@@ -155,8 +175,11 @@ def _file_state(path: Path):
 
 
 def export_timeline(path: Path, data: dict, target: Path, *, subtitles_only=False,
-                    preset="veryfast", crf=19, subtitle_settings=None, progress=None, prepared_pcm=None):
+                    embed_subtitles=False, burn_subtitles=False, preset="veryfast", crf=19, subtitle_settings=None,
+                    progress=None, prepared_pcm=None):
     """Render a caller-owned timeline snapshot, including unsaved desktop changes."""
+    if subtitles_only and (embed_subtitles or burn_subtitles):
+        raise ValueError("Embedding or burning subtitles requires an MP4 export.")
     info = data["source"]
     source = (path.parent / info["path"]).resolve()
     outputs = export_paths(target, subtitles_only)
@@ -174,14 +197,17 @@ def export_timeline(path: Path, data: dict, target: Path, *, subtitles_only=Fals
     duration = float(sum(k.length for k in keeps) / fps)
     words = remap_words([WordTiming(**w) for w in retained_words(data)], keeps, fps)
     cues = group_words_into_cues(words, media_duration=duration, **(subtitle_settings or {}))
+    if (embed_subtitles or burn_subtitles) and not cues:
+        raise ValueError("The edit has no subtitles. Turn off both subtitle options or restore some speech.")
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target.parent) as temp:
         stage = Path(temp)
-        (stage / "edited.srt").write_text(cues_to_srt(cues), encoding="utf-8")
+        (stage / STAGED_SRT).write_text(cues_to_srt(cues), encoding="utf-8")
         (stage / "edited.vtt").write_text(cues_to_vtt(cues), encoding="utf-8")
         if not subtitles_only:
             render_video(source, info, keeps, stage / "edited.mp4", preset=preset, crf=crf,
-                         progress=progress, prepared_pcm=prepared_pcm)
+                         progress=progress, prepared_pcm=prepared_pcm,
+                         embed_subtitles=embed_subtitles, burn_subtitles=burn_subtitles)
         if progress:
             progress(99, "Finalizing files")
         for out in outputs:

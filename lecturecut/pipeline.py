@@ -51,8 +51,12 @@ class VideoSettings:
     upgrade: bool = False
     move_video: bool = True
     slide_project_digest: str = ""
+    embed_subtitles: bool = False
+    burn_subtitles: bool = False
 
     def validate(self):
+        if (self.embed_subtitles or self.burn_subtitles) and (self.transcript_only or not self.render):
+            raise ValueError("Embedding or burning subtitles requires an MP4 export.")
         if self.slide_project_digest and (not self.transcript_only or self.move_video):
             raise ValueError("Adding a transcript must keep the slide recording in place.")
         if self.upgrade and (self.transcript_only or self.raw != self.folder / "raw.json"):
@@ -90,7 +94,8 @@ def _begin(settings, info):
                      scores=sha256(settings.scores) if settings.scores else None)
     # Moving the video is a final filing choice, independent of cached processing.
     signature["settings"].pop("move_video")
-    for key in ("silence_speed", "transcript_only", "upgrade", "slide_project_digest"):
+    for key in ("silence_speed", "transcript_only", "upgrade", "slide_project_digest",
+                "embed_subtitles", "burn_subtitles"):
         if not signature["settings"][key]:
             signature["settings"].pop(key)
     folder.mkdir(parents=True, exist_ok=True)
@@ -152,8 +157,12 @@ def _overlap(local, remote, label, finishing):
 
 def _transcribe(settings, info, raw, report, api_key):
     """Extract aligned audio only. A partial checkpoint never passes as a final transcript."""
-    from lecturecut.gemini.decision_limits import MAX_ATTEMPTS, TranscriptionBudget, retry_busy
-    from lecturecut.gemini.transcribe import FailedInteraction, fetch_interaction, get_media_duration, transcribe_audio
+    from lecturecut.gemini.decision_limits import (
+        MAX_ATTEMPTS, BusyExhausted, FailedInteraction, TranscriptionBudget, retry_busy,
+    )
+    from lecturecut.gemini.transcribe import (
+        FAILED_STATUSES, PendingInteraction, fetch_interaction, get_media_duration, transcribe_audio,
+    )
 
     checkpoint = settings.folder / "transcription.partial.json"
     state = json.loads(checkpoint.read_text(encoding="utf-8")) if checkpoint.exists() else {"chunks": []}
@@ -185,7 +194,7 @@ def _transcribe(settings, info, raw, report, api_key):
                 report(.12 + .88 * i / len(parts), f"Audio {i+1}/{len(parts)} · {text}")
 
             def status(interaction_id, value):
-                if value in ("failed", "cancelled"):
+                if value in FAILED_STATUSES:
                     state.pop("pending", None)
                     save_json(checkpoint, state)
                 elif state.get("pending") != interaction_id:
@@ -195,28 +204,31 @@ def _transcribe(settings, info, raw, report, api_key):
 
             budget = TranscriptionBudget(api_key=api_key, wait=lambda s: _wait(s, update),
                                          retry_wait=lambda s: _wait(s, update, "Gemini busy · Retrying"))
-            upload = part.with_suffix(".flac")
-            for attempt in range(1, MAX_ATTEMPTS + 1):
-                try:
-                    if state.get("pending"):
-                        update("Resuming transcription")
+            response = None
+            attempts = MAX_ATTEMPTS
+            try:
+                if state.get("pending"):
+                    update("Resuming transcription")
+                    try:
                         response = fetch_interaction(state["pending"], on_status=status, api_key=api_key, budget=budget)
-                    else:
-                        if not upload.exists():
-                            update("Preparing upload")
-                            run_ffmpeg(["-i", str(part), "-c:a", "flac", str(upload)])
-                        update("Transcribing with Gemini")
-                        response = transcribe_audio(
-                            upload, fallback_model=None, diarize=settings.diarize, api_key=api_key,
-                            language_codes=[settings.language] if settings.language else None,
-                            on_status=status, budget=budget, duration=length,
-                        )
-                    break
-                except FailedInteraction as exc:
-                    # Only an explicitly failed background interaction can be
-                    # replaced. A polling error leaves its ID in the checkpoint.
-                    if not retry_busy(exc, budget, attempt):
-                        raise
+                    except FailedInteraction as exc:
+                        # The previous run cleaned up its upload. Replace only a confirmed failure.
+                        if not retry_busy(exc, budget, 1):
+                            raise
+                        attempts -= 1
+                if response is None:
+                    upload = part.with_suffix(".flac")
+                    update("Preparing upload")
+                    run_ffmpeg(["-i", str(part), "-c:a", "flac", str(upload)])
+                    update("Transcribing with Gemini")
+                    response = transcribe_audio(
+                        upload, fallback_model=None, diarize=settings.diarize, api_key=api_key,
+                        language_codes=[settings.language] if settings.language else None,
+                        on_status=status, budget=budget, duration=length, max_attempts=attempts,
+                    )
+            except (BusyExhausted, PendingInteraction) as exc:
+                raise RuntimeError(f"Audio {i+1}/{len(parts)} · {exc} "
+                                   "Retry in the same project folder to resume.") from exc
             state["chunks"].append(dict(index=i, offset_seconds=offset, response=response))
             state.pop("pending", None)
             save_json(checkpoint, state)
@@ -252,24 +264,25 @@ def _prepare_slide_transcript(settings, info, raw, progress, api_key, warning):
     def scan_slides(report):
         try:
             from lecturecut.slides.slide_match import scan
-            return scan(settings.video, info["video_stream"], track, lambda pct, msg: report(pct))
+            result = scan(settings.video, info["video_stream"], track, lambda pct, msg: report(pct))
         except InterruptedError:
             raise
         except Exception as exc:
             # Keep a paid transcription usable even if a PDF is missing or decoding failed.
             return str(exc) or type(exc).__name__
-
-    if raw.exists():
-        result = scan_slides(lambda pct: progress(1 + int(.9*pct), f"Matching slides {pct}%"))
-    else:
-        _, result = _overlap(scan_slides, transcribe, "Matching slides",
-                             lambda pct, msg: progress(91 + int(.02*pct), msg))
-    progress(93, "Saving transcript and slide results")
-    if isinstance(result, str):
-        (warning or print)(f"Slide matching failed. Retry Match video in Slides.\n{result}")
-    else:
+        # A long transcription may still be pending or fail later. Commit the
+        # independent slide track now so a retry can skip this completed scan.
         _check_slide_project(settings, info)
         track.change(result)
+
+    if raw.exists():
+        error = scan_slides(lambda pct: progress(1 + int(.9*pct), f"Matching slides {pct}%"))
+    else:
+        _, error = _overlap(scan_slides, transcribe, "Matching slides",
+                            lambda pct, msg: progress(91 + int(.02*pct), msg))
+    progress(93, "Finishing slide matching")
+    if error:
+        (warning or print)(f"Slide matching failed. Retry Match video in Slides.\n{error}")
 
 
 def _finish_transcript(settings, info, raw):
@@ -449,6 +462,7 @@ def process_video(settings: VideoSettings, progress, *, api_key=None, warning=No
 
     if "output" not in data:
         data["output"] = dict(preset=settings.preset, crf=settings.crf,
+                              embed_subtitles=settings.embed_subtitles, burn_subtitles=settings.burn_subtitles,
                               max_chars_per_line=settings.max_chars, max_lines=settings.max_lines,
                               include_speakers=project["output"]["include_speakers"] if project else settings.diarize)
         save_json(timeline, data)
@@ -476,14 +490,14 @@ def _score_and_export(settings, data, stage, api_key, stack):
             scores = read_cache(settings.scores, data, sentences(data["words"]))
             save_json(cache, scores)
         else:
-            fraction = 0.
-
-            def scored(done, total):
-                nonlocal fraction
-                fraction = done / total
-                stage(2, fraction, f"Gemini Decision 2 · {done:,} / {total:,} sentences")
-
             def score(annotate):
+                fraction = 0.
+
+                def scored(done, total):
+                    nonlocal fraction
+                    fraction = done / total
+                    stage(2, fraction, annotate(f"Gemini Decision 2 · {done:,} / {total:,} sentences"))
+
                 def countdown(msg):
                     stage(2, fraction, annotate(msg))
 
@@ -523,4 +537,6 @@ def output_options(data: dict) -> dict:
     """Keep the player's preview and subsequent exports on the project's settings."""
     saved = data.get("output", {})
     options = {k: saved[k] for k in ("max_chars_per_line", "max_lines", "include_speakers") if k in saved}
-    return dict(preset=saved.get("preset", "veryfast"), crf=saved.get("crf", 19), subtitle_settings=options)
+    return dict(preset=saved.get("preset", "veryfast"), crf=saved.get("crf", 19),
+                embed_subtitles=saved.get("embed_subtitles", False),
+                burn_subtitles=saved.get("burn_subtitles", False), subtitle_settings=options)

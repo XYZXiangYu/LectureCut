@@ -241,7 +241,8 @@ class VisualTests(unittest.TestCase):
 
     def test_batch_runs_all_workflows_and_reuses_finished_slide_stages(self):
         from lecturecut.batch import plan_items, run_batch
-        from lecturecut.pipeline import VideoSettings, _finish_transcript
+        from lecturecut.media import probe
+        from lecturecut.pipeline import VideoSettings, _finish_transcript, output_options
         from lecturecut.slides.explanations import ExplanationTrack
 
         root = self.project.parent
@@ -251,8 +252,9 @@ class VisualTests(unittest.TestCase):
                         str(video)], check=True)
         save_json(raw, dict(words=[dict(text="Example.", start=.1, end=.5),
                                    dict(text="Next.", start=2.2, end=2.6)]))
-        edit = VideoSettings(video, root / "edit", raw=raw, semantic=False, render=True)
-        transcript = replace(edit, folder=root / "text", transcript_only=True, render=False)
+        edit = VideoSettings(video, root / "edit", raw=raw, semantic=False, render=True,
+                             embed_subtitles=True, burn_subtitles=True)
+        transcript = VideoSettings(video, root / "text", raw=raw, semantic=False, transcript_only=True)
         slides = replace(transcript, folder=root / "match", raw=None)
         items = (plan_items([video], edit) + plan_items([video], transcript) +
                  plan_items([video], slides, pdfs=[self.one, self.two]))
@@ -275,7 +277,10 @@ class VisualTests(unittest.TestCase):
             self.assertEqual(events, [(0, "Done"), (1, "Done"), (2, "Stopped")], items)
             upload.assert_called_once()
         self.assertTrue(video.is_file())
-        self.assertTrue((edit.folder / "edited.mp4").is_file())
+        options = output_options(ReviewSession(items[0].result).data)
+        self.assertTrue(options["embed_subtitles"])
+        self.assertTrue(options["burn_subtitles"])
+        self.assertEqual(probe(edit.folder / "edited.mp4")["streams"][2]["codec_name"], "mov_text")
         self.assertTrue((transcript.folder / "transcript.txt").is_file())
         stopped = False
         with patch("lecturecut.slides.slide_match.scan", side_effect=AssertionError("second scan")), \

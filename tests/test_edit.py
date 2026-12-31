@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from lecturecut.editing import edit
-from lecturecut.media import probe, save_json
+from lecturecut.media import probe, save_json, video_info
 from lecturecut.editing.render import RATE, joined_audio
 from lecturecut.subtitles.subtitle_builder import WordTiming, group_words_into_cues, parse_timestamp
 from lecturecut.editing.timeline import Keep, correct_words, keep_segments, remap_words, silence_cuts
@@ -112,6 +112,56 @@ class TimelineTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg required")
 class RenderTest(unittest.TestCase):
+    def assert_embedded_cues(self, folder):
+        video = folder / "edited.mp4"
+        tracks = [s for s in probe(video)["streams"] if s["codec_type"] == "subtitle"]
+        self.assertEqual([s["codec_name"] for s in tracks], ["mov_text"])
+        self.assertFalse(tracks[0]["disposition"]["forced"])
+        extracted = subprocess.check_output(
+            ["ffmpeg", "-v", "error", "-i", str(video), "-map", "0:s:0", "-f", "srt", "pipe:1"],
+            encoding="utf-8",
+        )
+        self.assertEqual(extracted.strip(), (folder / "edited.srt").read_text(encoding="utf-8").strip())
+
+    def test_burn_on_edited_clock_with_and_without_selectable_track(self):
+        import numpy as np
+
+        with tempfile.TemporaryDirectory(prefix="Lecture's notes, [1] ") as tmp:
+            folder = Path(tmp)
+            source = folder / "source.mp4"
+            path = folder / "timeline.json"
+            subprocess.run([
+                "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=black:s=480x270:r=10:d=6",
+                "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono:d=6", "-c:v", "libx264",
+                "-c:a", "aac", str(source),
+            ], check=True)
+            save_json(path, dict(version=1, source=dict(video_info(source), path=source.name),
+                                 cuts=[cut(20, 40)], words=[
+                                     dict(text="First.", start=.5, end=1.3),
+                                     dict(text="Removed.", start=2.2, end=3.0),
+                                     dict(text="After.", start=4.5, end=5.3),
+                                 ]))
+            for embed in (False, True):
+                args = ["render", str(path), "--burn-subtitles"]
+                if embed:
+                    args.append("--embed-subtitles")
+                self.assertEqual(edit.main(args), 0)
+                target = folder / "edited.mp4"
+                if embed:
+                    self.assert_embedded_cues(folder)
+                else:
+                    self.assertEqual([s["codec_type"] for s in probe(target)["streams"]], ["video", "audio"])
+                self.assertNotIn("Removed.", target.with_suffix(".srt").read_text(encoding="utf-8"))
+                self.assertTrue(target.with_suffix(".vtt").is_file())
+                # Decode only video pixels. The two-second cut moves the last cue to 2.5s.
+                pixels = subprocess.check_output([
+                    "ffmpeg", "-v", "error", "-i", str(target), "-map", "0:v:0",
+                    "-pix_fmt", "gray", "-f", "rawvideo", "pipe:1",
+                ])
+                frames = np.frombuffer(pixels, dtype=np.uint8).reshape(40, 270, 480)
+                visible = np.count_nonzero(frames > 160, axis=(1, 2)) > 10
+                self.assertEqual(np.flatnonzero(visible).tolist(), [*range(5, 13), *range(25, 33)])
+
     def test_render_and_restore(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
@@ -124,30 +174,33 @@ class RenderTest(unittest.TestCase):
                 "-c:a", "aac", str(video),
             ], check=True)
             raw.write_text(json.dumps({"words": [
-                {"word": "First.", "start": .1, "end": .9},
+                {"word": "Café.", "start": .1, "end": .9},
                 {"word": "Last.", "start": 3.1, "end": 3.9}]}))
             with patch("lecturecut.editing.edit.speech_intervals", return_value=[[0, 1], [3, 4]]):
                 self.assertEqual(edit.main(["analyze", str(video), "--from-json", str(raw),
                                            "--out-dir", tmp, "--render"]), 0)
             streams = probe(folder / "edited.mp4")["streams"]
+            self.assertEqual([s["codec_type"] for s in streams], ["video", "audio"])
             self.assertEqual(int(streams[0]["nb_frames"]), 72)
             self.assertAlmostEqual(float(streams[1]["duration"]), 72 * 1001 / 30000, delta=.025)
-            original = (folder / "edited.srt").read_text()
+            original = (folder / "edited.srt").read_text(encoding="utf-8")
             self.assertIn("00:00:01,498", original)
-            self.assertTrue((folder / "edited.vtt").read_text().startswith("WEBVTT"))
+            self.assertTrue((folder / "edited.vtt").read_text(encoding="utf-8").startswith("WEBVTT"))
             with patch("lecturecut.editing.edit.speech_intervals", return_value=[[0, 1], [3, 4]]):
                 self.assertEqual(edit.main(["analyze", str(video), "--from-json", str(raw),
                                            "--out-dir", tmp, "--replace-timeline", "--silence-speed", "4",
-                                           "--render"]), 0)
+                                           "--render", "--embed-subtitles"]), 0)
             streams = probe(folder / "edited.mp4")["streams"]
             self.assertEqual(int(streams[0]["nb_frames"]), 84)
             self.assertAlmostEqual(float(streams[1]["duration"]), 84 * 1001 / 30000, delta=.025)
-            self.assertIn("00:00:01,899", (folder / "edited.srt").read_text())
-            self.assertIn("00:00:01.899", (folder / "edited.vtt").read_text())
+            self.assertIn("00:00:01,899", (folder / "edited.srt").read_text(encoding="utf-8"))
+            self.assertIn("00:00:01.899", (folder / "edited.vtt").read_text(encoding="utf-8"))
+            self.assert_embedded_cues(folder)
             self.assertEqual(edit.main(["restore", str(path), "cut_0001"]), 0)
-            self.assertEqual(edit.main(["render", str(path)]), 0)
+            self.assertEqual(edit.main(["render", str(path), "--embed-subtitles"]), 0)
             self.assertEqual(int(probe(folder / "edited.mp4")["streams"][0]["nb_frames"]), 120)
-            self.assertIn("00:00:03,100", (folder / "edited.srt").read_text())
+            self.assertIn("00:00:03,100", (folder / "edited.srt").read_text(encoding="utf-8"))
+            self.assert_embedded_cues(folder)
 
 
 if __name__ == "__main__":

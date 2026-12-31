@@ -284,6 +284,8 @@ class BatchDialog(QDialog):
 
     def completed(self, row, state):
         self.status(row, state)
+        if not self.items[row].result and not self.items[row].cloud_inputs:
+            self.table.item(row, 3).setText("Offline")
         ready = sum(bool(i.result) for i in self.items)
         self.count.setText(f"{ready} of {len(self.items)} ready")
         self.selection()

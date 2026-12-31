@@ -105,10 +105,23 @@ def hint(text=""):
 
 
 class AdvancedExportSettings(QWidget):
-    def __init__(self, preset="veryfast", crf=19):
+    def __init__(self, preset="veryfast", crf=19, *, embed_subtitles=False, burn_subtitles=False):
         super().__init__()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        self.embed_subtitles = QCheckBox("Embed subtitles in MP4 (selectable track)")
+        self.embed_subtitles.setChecked(embed_subtitles)
+        self.embed_subtitles.setToolTip("Viewers can turn subtitles on or off. Separate SRT and VTT files are still saved.")
+        layout.addWidget(self.embed_subtitles)
+        self.burn_subtitles = QCheckBox("Burn subtitles into video (always visible)")
+        self.burn_subtitles.setChecked(burn_subtitles)
+        self.burn_subtitles.setToolTip("Draw captions permanently on the exported video. The original stays unchanged.")
+        layout.addWidget(self.burn_subtitles)
+        self.both_notice = hint("Both options create one MP4. Some players may show the captions twice.")
+        layout.addWidget(self.both_notice)
+        self.embed_subtitles.toggled.connect(self.update_notice)
+        self.burn_subtitles.toggled.connect(self.update_notice)
+        self.update_notice()
         self.toggle = QToolButton()
         self.toggle.setText("Advanced export settings")
         self.toggle.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
@@ -135,8 +148,12 @@ class AdvancedExportSettings(QWidget):
         self.toggle.setArrowType(Qt.DownArrow if expanded else Qt.RightArrow)
         self.options.setVisible(expanded)
 
+    def update_notice(self):
+        self.both_notice.setVisible(self.embed_subtitles.isChecked() and self.burn_subtitles.isChecked())
+
     def values(self):
-        return dict(preset=self.preset.currentText(), crf=self.crf.value())
+        return dict(preset=self.preset.currentText(), crf=self.crf.value(),
+                    embed_subtitles=self.embed_subtitles.isChecked(), burn_subtitles=self.burn_subtitles.isChecked())
 
 
 class ProjectDialog(QDialog):

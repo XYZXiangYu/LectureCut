@@ -79,12 +79,12 @@ def video_info(path: Path, *, allow_audio=False, allow_silent=False) -> dict:
                 channels=min(2, audio["channels"]) if audio else 0)
 
 
-def run_ffmpeg(args, *, blocks=None, metric="out_time_us", on_update=None):
+def run_ffmpeg(args, *, blocks=None, metric="out_time_us", on_update=None, cwd=None):
     """Read FFmpeg's progress stream while optionally feeding joined audio on stdin."""
     command = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-xerror",
                "-nostats", "-progress", "pipe:1", *args]
     with tempfile.TemporaryFile() as errors, subprocess.Popen(
-            command, stdin=subprocess.PIPE if blocks is not None else subprocess.DEVNULL,
+            command, cwd=cwd, stdin=subprocess.PIPE if blocks is not None else subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=errors, creationflags=NO_WINDOW, env=media_environment()) as proc:
         failures = []
 

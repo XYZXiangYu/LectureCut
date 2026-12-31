@@ -303,6 +303,21 @@ class PipelineTests(unittest.TestCase):
         self.assertIn("Preparing export audio 50%", messages[0])
         self.assertFalse(any(p.is_dir() for p in self.folder.iterdir()))
 
+    def test_failed_audio_preparation_stops_before_more_paid_scoring(self):
+        from concurrent.futures import Future
+
+        failed = Future()
+        failed.set_exception(OSError("No space for audio"))
+        with patch("lecturecut.pipeline.ThreadPoolExecutor") as pool, \
+                patch("lecturecut.gemini.decisions.request_batch") as send:
+            pool.return_value.__enter__.return_value.submit.return_value = failed
+            opts = replace(self.options, raw=self.raw, render=True, semantic=True)
+            with self.assertRaisesRegex(OSError, "No space for audio"):
+                process_video(opts, self.report, api_key="test")
+            send.assert_not_called()
+        self.assertTrue((self.folder / "timeline.json").is_file())
+        self.assertFalse((self.folder / "edited.mp4").exists())
+
     def test_short_video_cli_uploads_only_audio_and_cleans_up_on_failure(self):
         from lecturecut.gemini.transcribe import transcribe_with_chunking
 
@@ -410,7 +425,7 @@ class PipelineTests(unittest.TestCase):
         with patch("google.genai.Client") as sdk, patch("lecturecut.pipeline._wait", side_effect=wait), \
                 patch("lecturecut.gemini.decision_limits.time.time", side_effect=lambda: now):
             api = sdk.return_value
-            api.files.upload.side_effect = [busy, upload, upload]
+            api.files.upload.side_effect = [busy, upload]
             api.interactions.create.side_effect = [limited, SimpleNamespace(id="first"), SimpleNamespace(id="next")]
             api.interactions.get.side_effect = [
                 busy, SimpleNamespace(status="failed", errors=[{"code": "service_unavailable"}]),
@@ -421,8 +436,95 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(waits, [120, 150, 120, 120])
             self.assertEqual([call.args[0] for call in api.interactions.get.call_args_list],
                              ["first", "first", "next"])
-            self.assertEqual(api.files.delete.call_count, 2)
+            self.assertEqual(api.files.upload.call_count, 2)  # One busy upload, then one reusable file.
+            api.files.delete.assert_called_once_with(name="audio")
             self.assertEqual(load_timeline(path)["words"][0]["text"], "Done.")
+
+    def test_busy_second_chunk_resumes_without_repeating_the_first(self):
+        from lecturecut.gemini.decision_limits import MAX_ATTEMPTS
+
+        opts = replace(self.options, transcript_only=True, move_video=False)
+        busy = SimpleNamespace(status="failed", errors=[{
+            "code": "UNAVAILABLE", "message": "The model is currently experiencing high demand. Please try again later."
+        }])
+        first = SimpleNamespace(status="completed", words=[dict(text="First.", start=.1, end=1.)])
+        last = SimpleNamespace(status="completed", words=[dict(text="Last.", start=.1, end=1.)])
+        now = 1000.
+        waits = []
+
+        def wait(seconds, report, *args):
+            nonlocal now
+            waits.append(seconds)
+            now += seconds
+
+        with patch("google.genai.Client") as sdk, patch("lecturecut.pipeline._wait", side_effect=wait), \
+                patch("lecturecut.gemini.decision_limits.time.time", side_effect=lambda: now):
+            api = sdk.return_value
+            api.files.upload.return_value = SimpleNamespace(name="audio", state="ACTIVE", uri="mock", mime_type="audio/flac")
+            api.interactions.create.side_effect = [SimpleNamespace(id=str(i)) for i in range(MAX_ATTEMPTS + 2)]
+            api.interactions.get.side_effect = [first] + [busy] * MAX_ATTEMPTS + [last]
+            with self.assertRaisesRegex(RuntimeError, r"2/2.*6 attempts"):
+                process_video(opts, self.report, api_key="fake")
+            state = json.loads((self.folder / "transcription.partial.json").read_text())
+            self.assertNotIn("pending", state)
+            self.assertEqual(len(state["chunks"]), 1)
+            self.assertEqual(api.files.upload.call_count, 2)
+            self.assertEqual(api.files.delete.call_count, 2)
+            self.assertEqual(api.interactions.create.call_count, 1 + MAX_ATTEMPTS)
+            self.assertEqual(waits, [120] * (MAX_ATTEMPTS - 1))
+            self.ticks.clear()
+            path = process_video(opts, self.report, api_key="fake")
+            self.assertEqual(waits, [120] * MAX_ATTEMPTS)
+            self.assertEqual(api.files.upload.call_count, 3)
+            self.assertTrue(all(call.kwargs["model"] == "gemini-transcribe-1"
+                                for call in api.interactions.create.call_args_list))
+            self.assertEqual([word["text"] for word in load_timeline(path)["words"]], ["First.", "Last."])
+
+    def test_busy_submissions_and_failed_jobs_share_one_attempt_limit(self):
+        from lecturecut.gemini.decision_limits import MAX_ATTEMPTS, QuotaExhausted, TranscriptionBudget
+        from lecturecut.gemini.transcribe import transcribe_audio
+
+        now = 1000.
+
+        def wait(seconds):
+            nonlocal now
+            now += seconds
+
+        audio = self.root / "sample.flac"
+        audio.touch()
+        budget = TranscriptionBudget(api_key="test", rpd=MAX_ATTEMPTS, wait=wait)
+        with patch("google.genai.Client") as sdk, patch("lecturecut.gemini.decision_limits.time.time", side_effect=lambda: now):
+            api = sdk.return_value
+            api.files.upload.return_value = SimpleNamespace(name="audio", state="ACTIVE", uri="mock", mime_type="audio/flac")
+            api.interactions.create.side_effect = [RuntimeError("503 UNAVAILABLE"), SimpleNamespace(id="job")] * MAX_ATTEMPTS
+            api.interactions.get.return_value = SimpleNamespace(status="failed", errors=[{"code": "UNAVAILABLE"}])
+            with self.assertRaisesRegex(RuntimeError, "6 attempts"):
+                transcribe_audio(audio, api_key="test", duration=62, fallback_model=None, budget=budget)
+            self.assertEqual(api.interactions.create.call_count, MAX_ATTEMPTS)
+            self.assertEqual(now, 1000 + (MAX_ATTEMPTS - 1) * 120)
+            api.files.upload.assert_called_once()
+            api.files.delete.assert_called_once()
+            with self.assertRaises(QuotaExhausted):
+                budget.reserve(1)
+
+    def test_exhausted_poll_retries_never_submit_to_a_fallback_model(self):
+        from lecturecut.gemini.decision_limits import MAX_ATTEMPTS
+        from lecturecut.gemini.transcribe import PendingInteraction, transcribe_audio
+
+        audio = self.root / "sample.flac"
+        audio.touch()
+        waits = []
+        with patch("google.genai.Client") as sdk:
+            api = sdk.return_value
+            api.files.upload.return_value = SimpleNamespace(name="audio", state="ACTIVE", uri="mock", mime_type="audio/flac")
+            api.interactions.create.return_value = SimpleNamespace(id="accepted")
+            api.interactions.get.side_effect = RuntimeError("503 UNAVAILABLE")
+            with self.assertRaisesRegex(PendingInteraction, "6 attempts"):
+                transcribe_audio(audio, api_key="fake", duration=62, wait=waits.append)
+            self.assertEqual(waits, [120] * (MAX_ATTEMPTS - 1))
+            api.interactions.create.assert_called_once()
+            self.assertEqual([call.args[0] for call in api.interactions.get.call_args_list], ["accepted"] * MAX_ATTEMPTS)
+            api.close.assert_called_once()
 
     def test_stop_during_poll_backoff_preserves_id_and_resumes_without_upload(self):
         opts = replace(self.options, transcript_only=True, chunk_minutes=5, move_video=False)
@@ -471,13 +573,23 @@ class PipelineTests(unittest.TestCase):
         d.render.setChecked(True)
         self.assertFalse(d.advanced.isHidden())
         self.assertTrue(d.advanced.options.isHidden())
-        self.assertEqual(d.advanced.values(), dict(preset="veryfast", crf=19))
+        self.assertEqual(d.advanced.values(), dict(preset="veryfast", crf=19,
+                                                   embed_subtitles=False, burn_subtitles=False))
+        d.advanced.burn_subtitles.click()
+        self.assertTrue(d.settings().burn_subtitles)
+        self.assertFalse(d.settings().embed_subtitles)
+        self.assertTrue(d.advanced.both_notice.isHidden())
+        d.advanced.embed_subtitles.click()
+        self.assertTrue(d.settings().embed_subtitles)
+        self.assertFalse(d.advanced.both_notice.isHidden())
         d.advanced.toggle.click()
         self.assertFalse(d.advanced.options.isHidden())
         d.advanced.crf.setValue(22)
         self.assertEqual(d.settings().crf, 22)
         d.render.setChecked(False)
         self.assertEqual(d.settings().crf, 19)
+        self.assertFalse(d.settings().embed_subtitles)
+        self.assertFalse(d.settings().burn_subtitles)
         self.assertTrue(d.move_video.isChecked())
         d.characters.setValue(39)
         timer = QTimer(d, singleShot=True, interval=20000)

@@ -149,6 +149,7 @@ def export(path: Path, data: dict, args: argparse.Namespace) -> None:
     default_dir = path.parent / "semantic" if data.get("semantic", {}).get("enabled") else path.parent
     folder = (args.out_dir or default_dir).resolve()
     words, cues = export_timeline(path, data, folder / "edited.mp4", subtitles_only=args.subtitles_only,
+                                  embed_subtitles=args.embed_subtitles, burn_subtitles=args.burn_subtitles,
                                   preset=args.preset, crf=args.crf, subtitle_settings=subtitle_options(args))
     print(f"Exported {words:,} words in {cues:,} cues to {folder}")
 
@@ -174,6 +175,10 @@ def build_parser() -> argparse.ArgumentParser:
     render.add_argument("--out-dir", type=Path, help="Defaults to the semantic subfolder when active, otherwise beside the timeline.")
     for cmd in (analysis, render):
         cmd.add_argument("--subtitles-only", action="store_true", help="Export both subtitle formats only.")
+        cmd.add_argument("--embed-subtitles", action="store_true",
+                         help="Render MP4 with a selectable subtitle track and keep the SRT and VTT files.")
+        cmd.add_argument("--burn-subtitles", action="store_true",
+                         help="Render MP4 with permanent captions drawn on the video frames.")
         cmd.add_argument("--preset", default="veryfast", help="libx264 preset.")
         cmd.add_argument("--crf", type=int, default=19)
         add_subtitle_options(cmd)
@@ -207,7 +212,15 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    export_requested = args.command == "render"
+    if args.command in ("analyze", "render"):
+        video_captions = args.embed_subtitles or args.burn_subtitles
+        if args.subtitles_only and video_captions:
+            parser.error("--subtitles-only cannot be combined with --embed-subtitles or --burn-subtitles.")
+        if args.command == "analyze":
+            export_requested = args.render or args.subtitles_only or video_captions
     try:
         if args.command == "play":
             try:
@@ -231,7 +244,7 @@ def main(argv: list[str] | None = None) -> int:
         saved = float((info["frames"] - frames) / fps)
         print(f"{sum(c['enabled'] for c in data['cuts'])} active cuts, "
               f"{saved:.3f}s removed, {float(frames / fps):.3f}s retained.", flush=True)
-        if args.command == "render" or (args.command == "analyze" and (args.render or args.subtitles_only)):
+        if export_requested:
             export(path, data, args)
     except (ValueError, KeyError, TypeError, OSError, RuntimeError, sqlite3.Error, subprocess.CalledProcessError,
             ZeroDivisionError, ImportError) as exc:

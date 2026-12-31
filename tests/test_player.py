@@ -190,6 +190,17 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(out.with_suffix(".srt").read_text(), "changed by another editor")
         self.assertEqual(out.with_suffix(".vtt").read_text(), "original")
 
+    def test_video_caption_options_require_video_and_cues_before_replacing_outputs(self):
+        out = self.path.with_name("original export.mp4")
+        out.write_bytes(b"keep")
+        empty = dict(self.data, words=[], cuts=[])
+        for option in (dict(embed_subtitles=True), dict(burn_subtitles=True)):
+            with self.assertRaisesRegex(ValueError, "MP4 export"):
+                export_timeline(self.path, self.data, out, subtitles_only=True, **option)
+            with self.assertRaisesRegex(ValueError, "no subtitles"):
+                export_timeline(self.path, empty, out, **option)
+        self.assertEqual(out.read_bytes(), b"keep")
+
     def test_interrupted_audio_generator_releases_staging_files(self):
         self.data["source"].update(audio_stream=1, video_stream=0, channels=1)
         suspended = []
@@ -410,6 +421,8 @@ class DesktopTests(unittest.TestCase):
                 def configure_export():
                     dialog = app.activeModalWidget()
                     dialog.browse()
+                    dialog.advanced.embed_subtitles.click()
+                    dialog.advanced.burn_subtitles.click()
                     dialog.advanced.toggle.click()
                     dialog.advanced.preset.setCurrentText("fast")
                     dialog.advanced.crf.setValue(23)
@@ -422,6 +435,8 @@ class DesktopTests(unittest.TestCase):
                     ui.export_btn.click()
                     self.assertEqual(ui.export_job.data["output"]["preset"], "fast")
                     self.assertEqual(ui.export_job.data["output"]["crf"], 23)
+                    self.assertTrue(ui.export_job.data["output"]["embed_subtitles"])
+                    self.assertTrue(ui.export_job.data["output"]["burn_subtitles"])
                     self.assertEqual(ui.session.data.get("output"), data.get("output"))
                     self.assertFalse(ui.export_btn.isEnabled())
                     self.assertTrue(ui.progress.isVisible())
@@ -436,7 +451,9 @@ class DesktopTests(unittest.TestCase):
                     self.assertEqual(updates[-1], 100)
                     self.assertEqual(sorted(updates), updates)
                     self.assertIn(98, updates)
-                    self.assertAlmostEqual(float(probe(out)["format"]["duration"]), 9, delta=.025)
+                    rendered = probe(out)
+                    self.assertAlmostEqual(float(rendered["format"]["duration"]), 9, delta=.025)
+                    self.assertEqual(rendered["streams"][2]["codec_name"], "mov_text")
                     for ext in (".srt", ".vtt"):
                         text = out.with_suffix(ext).read_text(encoding="utf-8")
                         self.assertIn("Um.", text)

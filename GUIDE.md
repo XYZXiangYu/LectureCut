@@ -47,7 +47,11 @@ Uncheck the box if an existing project or another app relies on the current vide
 
 **Stopping and retrying.** A file error leaves other rows free to run. **Stop batch** cancels at the next checkpoint, including during a retry countdown. A submitted request can still count toward usage. Fix the issue and choose **Retry unfinished** to skip completed projects and reuse saved progress. The queue stays in memory until you close it or open a project. Saved projects and partial files remain on disk.
 
-**Busy responses and quota.** LectureCut waits two minutes between attempts for temporary rate limits (429) and busy servers (including 503), or longer if Gemini asks. Each operation gets up to five retries. Polling retries keep the existing interaction ID. If the daily budget runs out, remaining cloud rows are skipped and offline work continues.
+**Busy responses and quota.** LectureCut waits at least two minutes after a temporary rate limit (429) or a busy server (503, including `UNAVAILABLE`), and longer if Gemini asks. Each audio chunk gets one submission and up to five retries per run. A failed background job counts toward the same limit. LectureCut reuses the uploaded audio for those retries. If checking an accepted job fails, it retries the check using the same interaction ID. If the daily budget runs out, remaining cloud rows are skipped and offline work continues.
+
+If a row fails during **Audio 2/2**, choose **Retry unfinished** after the queue stops. LectureCut keeps the first chunk and resumes the second. If you have closed the queue, add an unfinished **Edit video** or **Transcribe** recording on its own and select the same project folder and settings.
+
+For **Match slides** with transcription, scanning and transcription run together. A completed scan survives a transcription failure, and a failed scan can be retried offline once the transcript is saved. If you have closed the queue, open the existing slide project to continue.
 
 All rows use the same active key. Desktop and command-line runs from the same installation share local counters per key and model. Transcription allows up to 30 requests per minute, 95,000 estimated input tokens per minute and 300 requests per Pacific day. Each new model submission reserves quota, including retries. [Google applies limits per project](https://aistudio.google.com/docs/rate-limits#gemini-transcribe-1), so other keys and apps can consume the same quota. Check [AI Studio](https://aistudio.google.com/rate-limit) for your active limits.
 
@@ -127,7 +131,7 @@ Open **Lecture Cut.cmd** and choose **Edit video**. Press **Ctrl+N** from the pl
 
 1. In **Transcript**, use Gemini Transcribe 1 or select a matching saved `raw.json`. Set an optional language hint and time correction. Audio from the selected video normally uses 0 ms. Speaker detection limits chunks to 15 minutes.
 2. In **Cuts**, choose **Remove** (default) or **Speed up** for silences. Set a multiplier from 1× to 32×. At 4×, an eight-second gap after padding takes two seconds. Speech padding stays at normal speed. Set minimum silence and the Silero sensitivity threshold. Choose Gemini Decision 2, a matching `decisions.json`, or **Silence only**. The default confidence threshold for **AI speech cuts** is 0.95.
-3. In **Output**, set subtitle line length and line count. **Render edited.mp4 now** starts unchecked for both **Edit video** and **Create edit**. Leave it off to review the timeline and subtitles before exporting with **Ctrl+E**. Check it to render during processing. You can then expand **Advanced export settings** to choose the project's encoding defaults.
+3. In **Output**, set subtitle line length and line count. **Render edited.mp4 now** starts unchecked for both **Edit video** and **Create edit**. Leave it off to review the timeline and subtitles before exporting with **Ctrl+E**. Check it to render during processing. You can then [choose how subtitles appear in the video](#export-from-the-player) and expand **Advanced export settings** to choose the project's encoding defaults. In a batch, these choices apply to every recording added together.
 4. Click **Start processing**. The bar shows the current operation, overall progress and elapsed time. The completed timeline opens paused. **Open folder** reveals `timeline.json`, `raw.json`, local caches, `edited.srt`, `edited.vtt` and the optional `edited.mp4`. Later GUI exports reuse the project's encoding and subtitle settings.
 
 Change **Silences** in the player to try different speeds without rerunning Gemini. Restore a specific pause to keep it at normal speed. AI speech cuts still remove selected speech. The CLI equivalent is `edit.py analyze --silence-speed 4`.
@@ -174,6 +178,14 @@ The saved transcript, subtitle timings, cut decisions, AI speech cut settings an
 
 Click **Export** or press **Ctrl+E** in the editing player. Edit the suggested filename or use **Browse** to choose a destination. Click **Export** in the dialog to write an MP4 video and matching **SRT** and **VTT** subtitles. The player asks before replacing existing files. Export always uses the edited timeline, including unsaved changes, even when previewing the original. It leaves the saved timeline untouched.
 
+| Subtitle option | What viewers see |
+|---|---|
+| **Embed subtitles in MP4** | A selectable subtitle track. Viewers can switch captions on or off in a compatible player. |
+| **Burn subtitles into video** | Permanent captions drawn near the bottom of the picture. They stay visible in every player, even if you share only the MP4. |
+| Both | One MP4 with permanent captions and a selectable track. If captions appear twice, turn off the player's subtitle track. |
+
+Both options start unchecked unless you enabled them when creating the edit. The separate SRT and VTT files are always saved. Changes in **Ctrl+E** apply to that export only. Burning captions requires FFmpeg with the `subtitles` filter (libass).
+
 You can keep reviewing while FFmpeg renders. Further changes apply to the next export. The progress bar tracks audio preparation, encoded frames and timing verification. **Cancel** discards unfinished work. **Open folder** reveals the completed files.
 
 Export uses the current silence mode and speed, AI speech cut settings and manual decisions, along with the project's encoding and subtitle settings. The preview speed menu, mute, volume and caption visibility have no effect on the files. For example, choosing **Speed up** at **4×** and watching at **1.5×** exports speech at normal speed and pauses at approximately **4×**.
@@ -209,7 +221,7 @@ python edit.py analyze "Input\lecture.mp4" --from-json raw.json --offset-ms -33 
 |---|---|
 | `timeline.json` | Original video path and checksum, frame rate, cut IDs, enabled flags and corrected source-time words |
 | `vad.json` | Local Silero speech intervals in seconds, cached by video checksum and VAD settings |
-| `edited.mp4` | H.264 video with AAC audio |
+| `edited.mp4` | H.264 video with AAC audio and optional permanent captions, a selectable subtitle track or both |
 | `edited.srt`, `edited.vtt` | Separate selectable subtitle files for the rendered video |
 
 ### Review and restore
@@ -223,7 +235,14 @@ python edit.py enable lecture_edit\timeline.json cut_0002 cut_0231
 
 `restore` disables the selected cuts. `enable` reapplies them. These commands only update the timeline. Run `render` after changes to refresh the video and both subtitles. A render replaces matching output files. By default, silence-only exports go beside the timeline and exports with AI speech cuts go in its `semantic` subfolder. Keep the original video in its relative location or update `source.path` if you move it. Its SHA-256 checksum is checked before rendering.
 
-To adjust subtitle layout for an unchanged edit, regenerate the sidecars alone. This only needs the timeline.
+Use `--burn-subtitles` for permanently visible captions or `--embed-subtitles` for a selectable track. You can combine them. Either flag also turns on rendering with `analyze`.
+
+```powershell
+python edit.py render lecture_edit\timeline.json --burn-subtitles
+python edit.py render lecture_edit\timeline.json --embed-subtitles --out-dir selectable
+```
+
+To adjust subtitle layout for an unchanged edit, regenerate the sidecars alone. This only needs the timeline. It leaves any track inside the MP4 unchanged.
 
 ```powershell
 python edit.py render lecture_edit\timeline.json --subtitles-only --max-chars 38 --max-lines 2
